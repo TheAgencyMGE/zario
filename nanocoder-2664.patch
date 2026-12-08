@@ -1,0 +1,99 @@
+diff --git a/.changeset/table-row-column-count.md b/.changeset/table-row-column-count.md
+new file mode 100644
+index 0000000..0a96aa0
+--- /dev/null
++++ b/.changeset/table-row-column-count.md
+@@ -0,0 +1,5 @@
++---
++"@nanocollective/nanocoder": patch
++---
++
++Markdown tables now keep the header's column count: rows with extra cells have the extras ignored, and rows with missing cells render the missing ones empty, instead of adding an unlabeled column or merging cells. Closes #2664.
+diff --git a/source/markdown-parser/table-parser.spec.ts b/source/markdown-parser/table-parser.spec.ts
+index 514da09..4f18f65 100644
+--- a/source/markdown-parser/table-parser.spec.ts
++++ b/source/markdown-parser/table-parser.spec.ts
+@@ -170,6 +170,63 @@ test('parseMarkdownTable normalizes column count', t => {
+ 	t.true(result.length > 0);
+ });
+ 
++test('parseMarkdownTable ignores extra cells beyond the header', t => {
++	const table = `| A | B |
++|---|---|
++| 1 | 2 | 3 |`;
++	const result = parseMarkdownTable(table, mockColors, 80);
++	t.deepEqual(getRenderedCells(result), [
++		['A', 'B'],
++		['1', '2'],
++	]);
++});
++
++test('parseMarkdownTable pads rows with missing cells', t => {
++	const table = `| A | B |
++|---|---|
++| x |`;
++	const result = parseMarkdownTable(table, mockColors, 80);
++	t.deepEqual(getRenderedCells(result), [
++		['A', 'B'],
++		['x', ''],
++	]);
++});
++
++test('parseMarkdownTable normalizes rows from the reported example', t => {
++	const table = `| A | B |
++|---|---|
++| 1 | 2 | 3 |
++| x |`;
++	const result = parseMarkdownTable(table, mockColors, 80);
++	t.deepEqual(getRenderedCells(result), [
++		['A', 'B'],
++		['1', '2'],
++		['x', ''],
++	]);
++});
++
++test('parseMarkdownTable keeps rows with exactly the header count unchanged', t => {
++	const table = `| A | B |
++|---|---|
++| 1 | 2 |`;
++	const result = parseMarkdownTable(table, mockColors, 80);
++	t.deepEqual(getRenderedCells(result), [
++		['A', 'B'],
++		['1', '2'],
++	]);
++});
++
++test('parseMarkdownTable renders an empty row as empty cells', t => {
++	const table = `| A | B |
++|---|---|
++|   |   |`;
++	const result = parseMarkdownTable(table, mockColors, 80);
++	t.deepEqual(getRenderedCells(result), [
++		['A', 'B'],
++		['', ''],
++	]);
++});
++
+ test('parseMarkdownTable strips markdown from cells', t => {
+ 	const table = `| Command | Description |
+ |---------|-------------|
+diff --git a/source/markdown-parser/table-parser.ts b/source/markdown-parser/table-parser.ts
+index 8d83d40..584e6fd 100644
+--- a/source/markdown-parser/table-parser.ts
++++ b/source/markdown-parser/table-parser.ts
+@@ -107,7 +107,14 @@ export function parseMarkdownTable(
+ 
+ 	// Extract header and data rows - clean all content
+ 	const header = rows[0].map(cell => cleanCell(cell));
+-	const dataRows = rows.slice(2).map(row => row.map(cell => cleanCell(cell)));
++	// GFM: the header defines the column count. Ignore extra cells and pad
++	// missing ones with empty strings, so every row draws with the same
++	// columns instead of adding an unlabeled column or spanning cells.
++	const dataRows = rows.slice(2).map(row => {
++		const cells = row.map(cell => cleanCell(cell));
++		while (cells.length < header.length) cells.push('');
++		return cells.slice(0, header.length);
++	});
+ 
+ 	// Calculate widths from cleaned content
+ 	const headerWidths = header.map(cell => cell.length);
