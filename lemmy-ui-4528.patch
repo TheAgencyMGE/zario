@@ -1,15 +1,15 @@
 diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
-index e300add..725dbc2 100644
+index e300add3..3b307a57 100644
 --- a/CONTRIBUTING.md
 +++ b/CONTRIBUTING.md
-@@ -1,3 +1,37 @@
+@@ -1,3 +1,38 @@
  # Contributing
  
  See [here](https://join-lemmy.org/docs/contributors/01-overview.html) for contributing Instructions.
 +
 +## Code conventions
 +
-+These conventions are not enforced by ESLint, so check them by hand before opening a PR.
++These conventions come from recent PR reviews. They are not enforced by ESLint, so check them by hand before opening a PR.
 +
 +### TypeScript and props
 +
@@ -30,13 +30,14 @@ index e300add..725dbc2 100644
 +
 +### CSS and Bootstrap
 +
-+- Use Bootstrap 5.3 utilities and responsive classes (like `d-none`, `offcanvas-lg`) instead of custom CSS or custom JS breakpoint logic.
++- Prefer Bootstrap 5.3 utilities and responsive classes (like `d-none`, `offcanvas-lg`) over custom CSS or custom JS breakpoint logic.
 +- Use object syntax in `classNames(...)` instead of `condition && "class"`.
 +- Avoid extra custom animations or timers unless clearly needed.
 +
 +## PR checklist
 +
 +- [ ] `pnpm lint` passes.
++- [ ] `pnpm test` passes.
 +- [ ] The change follows the code conventions above.
 +- [ ] Tests are added or updated where the repo has tests for the changed area.
 +- [ ] Screenshots are included for UI changes.
