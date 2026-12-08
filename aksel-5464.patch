@@ -1,0 +1,297 @@
+diff --git a/.changeset/expansion-card-title-margin.md b/.changeset/expansion-card-title-margin.md
+new file mode 100644
+index 0000000..3f838ac
+--- /dev/null
++++ b/.changeset/expansion-card-title-margin.md
+@@ -0,0 +1,6 @@
++---
++"@navikt/ds-css": patch
++"@navikt/ds-react": patch
++---
++
++ExpansionCard: The heading top margin now only applies when the title is placed directly in the header content. A title nested in a custom layout, for example next to an icon, no longer gets the margin, so the heading lines up with the icon instead of sitting lower.
+diff --git a/@navikt/core/css/src/expansioncard.css b/@navikt/core/css/src/expansioncard.css
+index 5421786..f3dc100 100644
+--- a/@navikt/core/css/src/expansioncard.css
++++ b/@navikt/core/css/src/expansioncard.css
+@@ -30,11 +30,11 @@
+   --__axc-expansioncard-padding-inline: var(--ax-space-16);
+   --__axc-expansioncard-padding-block: var(--ax-space-12);
+ 
+-  & > .aksel-expansioncard__header .aksel-expansioncard__title--small {
++  & > .aksel-expansioncard__header .aksel-expansioncard__header-content > .aksel-expansioncard__title--small {
+     margin-top: var(--ax-space-2);
+   }
+ 
+-  & :is(.aksel-expansioncard__title--medium, .aksel-expansioncard__title--large) {
++  & .aksel-expansioncard__header-content > :is(.aksel-expansioncard__title--medium, .aksel-expansioncard__title--large) {
+     margin-top: 0;
+   }
+ 
+@@ -84,15 +84,19 @@
+ }
+ 
+ /* --------------------- ExpansionCard Header typography -------------------- */
+-.aksel-expansioncard__title--small {
++/* The top margin aligns the heading with the open button. It only applies
++   when the title is placed directly in the header content. A title nested
++   in a custom layout (for example next to an icon) aligns with that
++   layout instead, and keeps no top margin. */
++.aksel-expansioncard__header-content > .aksel-expansioncard__title--small {
+   margin-top: 0.625rem;
+ }
+ 
+-.aksel-expansioncard__title--medium {
++.aksel-expansioncard__header-content > .aksel-expansioncard__title--medium {
+   margin-top: var(--ax-space-8);
+ }
+ 
+-.aksel-expansioncard__title--large {
++.aksel-expansioncard__header-content > .aksel-expansioncard__title--large {
+   margin-top: var(--ax-space-4);
+ }
+ 
+diff --git a/@navikt/core/react/src/expansion-card/ExpansionCard.test.tsx b/@navikt/core/react/src/expansion-card/ExpansionCard.test.tsx
+new file mode 100644
+index 0000000..7e9b1ac
+--- /dev/null
++++ b/@navikt/core/react/src/expansion-card/ExpansionCard.test.tsx
+@@ -0,0 +1,225 @@
++import { fireEvent, render, screen } from "@testing-library/react";
++import { readFileSync } from "node:fs";
++import { resolve } from "node:path";
++import React from "react";
++import { describe, expect, test } from "vitest";
++import { ExpansionCard } from ".";
++
++const TITLE = "Utbetaling av sykepenger";
++const DESCRIPTION =
++  "For at yrkesskadedekningen skal gjelde, er det som hovedregel krav til tid, sted og arbeidsoppgaver";
++
++/*
++ * jsdom does not apply the component stylesheet, so the margin rules are
++ * checked by reading expansioncard.css and walking its rules instead.
++ * "&" nesting is expanded against the parent selector.
++ */
++interface CssRule {
++  selector: string;
++  declarations: string;
++}
++
++function declarationsAtTopLevel(body: string): string {
++  // Keep only `prop: value;` segments at depth 0. Text before a nested
++  // rule's "{" is that rule's selector, not a declaration, so it is
++  // dropped, and the nested rule body is skipped.
++  let depth = 0;
++  let current = "";
++  const parts: string[] = [];
++  for (const char of body) {
++    if (char === "{") {
++      if (depth === 0) {
++        current = "";
++      }
++      depth += 1;
++    } else if (char === "}") {
++      depth -= 1;
++      if (depth === 0) {
++        current = "";
++      }
++    } else if (depth === 0) {
++      current += char;
++      if (char === ";") {
++        parts.push(current);
++        current = "";
++      }
++    }
++  }
++  if (current.trim() !== "") {
++    parts.push(current);
++  }
++  return parts.join(" ");
++}
++
++function collectRules(css: string): CssRule[] {
++  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
++  const rules: CssRule[] = [];
++
++  const parseBlock = (text: string, parentSelector: string | null): void => {
++    let i = 0;
++    while (i < text.length) {
++      const open = text.indexOf("{", i);
++      if (open === -1) {
++        break;
++      }
++      // Text before "{" can hold declarations of the parent rule as well
++      // as this rule's selector. The selector starts after the last ";"
++      // or "}" before the brace.
++      const beforeBrace = text.slice(i, open);
++      const selectorStart =
++        Math.max(beforeBrace.lastIndexOf(";"), beforeBrace.lastIndexOf("}")) +
++        1;
++      const rawSelector = beforeBrace
++        .slice(selectorStart)
++        .trim()
++        .replace(/\s+/g, " ");
++      let depth = 1;
++      let j = open + 1;
++      while (j < text.length && depth > 0) {
++        if (text[j] === "{") {
++          depth += 1;
++        } else if (text[j] === "}") {
++          depth -= 1;
++        }
++        j += 1;
++      }
++      const body = text.slice(open + 1, j - 1);
++      const selector = parentSelector
++        ? rawSelector.includes("&")
++          ? rawSelector.replaceAll("&", parentSelector)
++          : `${parentSelector} ${rawSelector}`
++        : rawSelector;
++      const declarations = declarationsAtTopLevel(body);
++      if (declarations.trim() !== "") {
++        rules.push({ selector, declarations });
++      }
++      parseBlock(body, selector);
++      i = j;
++    }
++  };
++
++  parseBlock(withoutComments, null);
++  return rules;
++}
++
++function readExpansionCardCss(): CssRule[] {
++  const cssPath = resolve(__dirname, "../../../css/src/expansioncard.css");
++  return collectRules(readFileSync(cssPath, "utf8"));
++}
++
++describe("ExpansionCard", () => {
++  test("title placed directly in Header sits in the header content wrapper", () => {
++    render(
++      <ExpansionCard aria-label="Demo">
++        <ExpansionCard.Header>
++          <ExpansionCard.Title>{TITLE}</ExpansionCard.Title>
++          <ExpansionCard.Description>{DESCRIPTION}</ExpansionCard.Description>
++        </ExpansionCard.Header>
++        <ExpansionCard.Content>
++          <p>Innhold</p>
++        </ExpansionCard.Content>
++      </ExpansionCard>,
++    );
++
++    const title = screen.getByRole("heading", { name: TITLE });
++
++    expect(title).toHaveClass("aksel-expansioncard__title--medium");
++    expect(title.parentElement).toHaveClass(
++      "aksel-expansioncard__header-content",
++    );
++  });
++
++  test("title nested in a custom layout is not a direct child of the header content wrapper", () => {
++    render(
++      <ExpansionCard aria-label="Demo med ikon">
++        <ExpansionCard.Header>
++          <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
++            <span aria-hidden>icon</span>
++            <div>
++              <ExpansionCard.Title>{TITLE}</ExpansionCard.Title>
++              <ExpansionCard.Description>
++                {DESCRIPTION}
++              </ExpansionCard.Description>
++            </div>
++          </div>
++        </ExpansionCard.Header>
++        <ExpansionCard.Content>
++          <p>Innhold</p>
++        </ExpansionCard.Content>
++      </ExpansionCard>,
++    );
++
++    const title = screen.getByRole("heading", { name: TITLE });
++
++    expect(title.parentElement).not.toHaveClass(
++      "aksel-expansioncard__header-content",
++    );
++  });
++
++  test("header button toggles open state", () => {
++    render(
++      <ExpansionCard aria-label="Demo">
++        <ExpansionCard.Header>
++          <ExpansionCard.Title>{TITLE}</ExpansionCard.Title>
++        </ExpansionCard.Header>
++        <ExpansionCard.Content>
++          <p>Innhold</p>
++        </ExpansionCard.Content>
++      </ExpansionCard>,
++    );
++
++    const button = screen.getByRole("button");
++
++    expect(button).toHaveAttribute("aria-expanded", "false");
++    fireEvent.click(button);
++    expect(button).toHaveAttribute("aria-expanded", "true");
++    fireEvent.click(button);
++    expect(button).toHaveAttribute("aria-expanded", "false");
++  });
++
++  test("title top margin only applies to titles placed directly in the header content", () => {
++    const rules = readExpansionCardCss();
++    const titleMarginRules = rules.filter(
++      (rule) =>
++        rule.selector.includes("aksel-expansioncard__title") &&
++        /(^|;)\s*margin-top\s*:/.test(rule.declarations),
++    );
++
++    expect(titleMarginRules.length).toBeGreaterThan(0);
++    for (const rule of titleMarginRules) {
++      expect(rule.selector).toContain("aksel-expansioncard__header-content");
++    }
++
++    const declarationsOf = (selector: string): string => {
++      const rule = rules.find((candidate) => candidate.selector === selector);
++      expect(rule).toBeDefined();
++      return rule?.declarations ?? "";
++    };
++
++    expect(
++      declarationsOf(
++        ".aksel-expansioncard__header-content > .aksel-expansioncard__title--small",
++      ),
++    ).toContain("margin-top: 0.625rem");
++    expect(
++      declarationsOf(
++        ".aksel-expansioncard__header-content > .aksel-expansioncard__title--medium",
++      ),
++    ).toContain("margin-top: var(--ax-space-8)");
++    expect(
++      declarationsOf(
++        ".aksel-expansioncard__header-content > .aksel-expansioncard__title--large",
++      ),
++    ).toContain("margin-top: var(--ax-space-4)");
++    expect(
++      declarationsOf(
++        ".aksel-expansioncard--small > .aksel-expansioncard__header .aksel-expansioncard__header-content > .aksel-expansioncard__title--small",
++      ),
++    ).toContain("margin-top: var(--ax-space-2)");
++    expect(
++      declarationsOf(
++        ".aksel-expansioncard--small .aksel-expansioncard__header-content > :is(.aksel-expansioncard__title--medium, .aksel-expansioncard__title--large)",
++      ),
++    ).toContain("margin-top: 0");
++  });
++});
+diff --git a/@navikt/core/react/src/expansion-card/header/ExpansionCardHeader.tsx b/@navikt/core/react/src/expansion-card/header/ExpansionCardHeader.tsx
+index 1e5f5da..db0d279 100644
+--- a/@navikt/core/react/src/expansion-card/header/ExpansionCardHeader.tsx
++++ b/@navikt/core/react/src/expansion-card/header/ExpansionCardHeader.tsx
+@@ -29,7 +29,7 @@ const ExpansionCardHeader = forwardRef<
+       className={cl("aksel-expansioncard__header", className)}
+       data-open={panelContext.open}
+     >
+-      <div>{children}</div>
++      <div className="aksel-expansioncard__header-content">{children}</div>
+ 
+       <button
+         className="aksel-expansioncard__header-button"
