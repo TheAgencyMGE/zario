@@ -59,6 +59,16 @@ revision, the base is diffed against the head directly, the same as
 and the submodule base `exec_ls_tree` call, so submodule diffs stay
 consistent with the root diff.
 
+An explicit head is a revision the caller named: a branch, tag, or SHA.
+The code names that check `is_explicit_head` and documents it, instead of
+relying on an inline string comparison against "HEAD". An empty head, or
+HEAD, means the working tree and keeps the merge base behavior.
+
+The head is resolved with `^{commit}` so annotated tags compare by their
+commit, not the tag object: `rev-parse` on an annotated tag returns the
+tag object OID, which never equals a merge base, so without the
+dereference the fix would silently do nothing for annotated tags.
+
 Scope limit, deliberate: the direct diff applies only when the head is an
 explicit revision (non-empty and not `HEAD`). An empty head, or `HEAD`,
 keeps the merge base behavior. That keeps the default affected flow
@@ -68,12 +78,18 @@ changes. The normal pull request case is unchanged too: when the head has
 its own commits, the merge base is the branch point, not the head, so the
 fix does not trigger.
 
-File: `crates/vcs/tests/git_test.rs`. Added one test,
-`returns_changes_when_head_is_behind_base`, in the
-`changed_files_via_diff` module. It builds the issue's case: a `feature`
-branch with one commit on top of `master`, then calls
-`get_changed_files_between_revisions("feature", "master")` and expects
-`existing.txt` reported as Modified and Staged.
+File: `crates/vcs/tests/git_test.rs`. Added six tests in the
+`changed_files_via_diff` module, all built on the issue's case (a `feature`
+branch with one commit on top of `master`):
+`returns_changes_when_head_is_behind_base` (the original test),
+`returns_nothing_when_head_is_head`,
+`returns_nothing_for_an_empty_head_when_working_tree_is_clean`,
+`returns_changes_when_head_is_a_direct_sha`,
+`returns_changes_when_head_is_an_annotated_tag`,
+`returns_changes_when_head_is_a_lightweight_tag`, and
+`returns_submodule_changes_when_head_is_behind_base`, which builds a local
+submodule repo, advances its pointer on the feature branch, and expects
+the changed file inside the submodule to be reported.
 
 ## PR title
 
@@ -85,15 +101,18 @@ Fixes #2839.
 
 With `--affected remote --base X --head Y`, moon diffed `git merge-base X Y` against Y. When Y is behind X, the merge base is Y itself, so the diff was empty and no task was affected. This broke `post-checkout` hooks that run install tasks only when a lockfile changed.
 
-`get_changed_files_between_revisions` now checks whether the resolved head commit is the merge base. When it is, and the head is an explicit revision, the base is diffed against the head directly, the same as `git diff X Y`. The merge base behavior is unchanged in every other case.
+`get_changed_files_between_revisions` now checks whether the resolved head commit is the merge base. When it is, and the head is an explicit revision, the base is diffed against the head directly, the same as `git diff X Y`. The merge base behavior is unchanged in every other case. An explicit head is a branch, tag, or SHA the caller named; an empty head, or HEAD, means the working tree. Annotated tags resolve to their commit, so the check works for tags too.
 
 The working tree keeps the old behavior: an empty head, or HEAD, still diffs from the merge base, so a branch with no commits of its own does not report changes from the base branch.
 
 Tests
 
 - Added `returns_changes_when_head_is_behind_base` in `crates/vcs/tests/git_test.rs`. It fails on master with empty changed files and passes with this change.
-- `cargo test -p moon_vcs --test git_test changed_files_via_diff`: 11 passed, 0 failed.
-- `cargo test -p moon_vcs` (full crate suite): 6 unit tests, 63 integration tests, and 0 doc tests, all passed.
+- Added `returns_nothing_when_head_is_head` and `returns_nothing_for_an_empty_head_when_working_tree_is_clean`: both report no changes, so the working-tree behavior is unchanged.
+- Added `returns_changes_when_head_is_a_direct_sha`, `returns_changes_when_head_is_an_annotated_tag`, and `returns_changes_when_head_is_a_lightweight_tag`: all three report the change.
+- Added `returns_submodule_changes_when_head_is_behind_base`: a submodule pointer advanced on the feature branch reports the changed file inside the submodule.
+- `cargo test -p moon_vcs --test git_test changed_files_via_diff`: 17 passed, 0 failed.
+- `cargo test -p moon_vcs` (full crate suite): 6 unit tests, 69 integration tests, and 0 doc tests, all passed.
 - `cargo fmt -p moon_vcs -- --check` and `cargo clippy -p moon_vcs --all-targets` both pass with no warnings.
 
 ## Test evidence
@@ -115,18 +134,14 @@ Reproduction (before the fix, new test only):
 With the fix:
 
 - `cargo test -p moon_vcs --test git_test changed_files_via_diff`:
-  11 passed, 0 failed, 52 filtered out. The new test passes, and the 10
+  17 passed, 0 failed, 52 filtered out. The 6 new tests pass, and the 11
   existing tests in the module pass, including
   `respects_an_explicit_head_revision` (forward direction) and
   `resolves_base_with_refs_heads_prefix_in_detached_head`.
-- Full crate suite, run twice (once before and once after the clippy fix
-  below): `cargo test -p moon_vcs` gives 6 unit tests passed, 63
-  integration tests passed, 0 doc tests, 0 failed, both times.
+- Full crate suite: `cargo test -p moon_vcs` gives 6 unit tests passed, 69
+  integration tests passed, 0 doc tests, 0 failed.
 - `cargo fmt -p moon_vcs -- --check`: exit 0, no changes needed.
-- `cargo clippy -p moon_vcs --all-targets`: first run raised 1 warning,
-  `clippy::collapsible_if`, on the nested `if` in the new code. The code
-  was rewritten as a single collapsed `if` with a let-chain, then fmt and
-  clippy were re-run: fmt exit 0, clippy finished with no warnings.
+- `cargo clippy -p moon_vcs --all-targets`: finished with no warnings.
 
 ## Negative controls
 
@@ -139,6 +154,15 @@ With the fix:
   (`git::changed_files_via_diff::returns_changes_when_head_is_behind_base`
   FAILED). The fix was then restored with `git stash pop`, and the full
   suite passed again (63 integration tests).
+- Fix-round control (Dec 8, 2026): with the whole `git_client.rs` fix
+  stashed, 5 tests failed: the original behind-base test, the direct-SHA
+  test, the lightweight-tag test, the annotated-tag test, and the
+  submodule test. The HEAD and empty-head tests passed on unpatched code
+  as well, as expected: they guard the working-tree behavior, not the fix.
+- Annotated-tag control (Dec 8, 2026): with the `^{commit}` dereference
+  temporarily removed from the rev-parse call, the annotated-tag test
+  failed while the rest passed. Restoring the dereference made it pass.
+  The tag fix is what that test proves.
 
 Note on test runs: a sibling agent building `moon_cli` in a separate clone
 holds the lock on the shared target dir (`~/.cargo/shared-target`), so a
@@ -161,6 +185,12 @@ target dir before the sibling's build took the lock.
   `moon_vcs` `git_test` tests were run. The patch touches only `moon_vcs`,
   so the blast radius is that crate plus its callers in `moon_app` and
   `moon_mcp`, which call the same unchanged function signature.
+- Fix round (Dec 8, 2026): a first Gemini review failed on the real patch
+  (chat https://gemini.google.com/app/3efefbc947c245ef). It found the
+  annotated-tag rev-parse gap, the brittle HEAD guard, and the test gaps.
+  All three are fixed in this patch: `^{commit}` dereferencing, a named
+  and documented `is_explicit_head` check, and six new tests including
+  the submodule path. The patch needs a fresh Gemini review before submit.
 - No live submission was made. No comment was posted, no branch was pushed,
   nothing was claimed. The parent handles Gemini verification and
   submission in a browser.
