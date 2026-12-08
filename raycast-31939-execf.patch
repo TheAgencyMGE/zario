@@ -1,0 +1,110 @@
+diff --git a/extensions/system-monitor/CHANGELOG.md b/extensions/system-monitor/CHANGELOG.md
+index 844c4650..2d49533a 100644
+--- a/extensions/system-monitor/CHANGELOG.md
++++ b/extensions/system-monitor/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # System Monitor Changelog
+ 
++## [Stop the Menubar Spinning Forever When a Command Stalls] - {PR_MERGE_DATE}
++
++- Fix the menubar spinning forever when a helper command stalls: stalled commands are now killed with SIGKILL, so a command that ignores the timeout kill fails the read instead of hanging the menubar.
++
+ ## [Fix Unit Rollover] - 2026-11-27
+ 
+ - Show sizes and rates that round up to 1024 in the next unit ("1 MB/s" instead of "1024 KB/s")
+diff --git a/extensions/system-monitor/src/__tests__/execf-timeout.test.ts b/extensions/system-monitor/src/__tests__/execf-timeout.test.ts
+new file mode 100644
+index 00000000..e54d8caf
+--- /dev/null
++++ b/extensions/system-monitor/src/__tests__/execf-timeout.test.ts
+@@ -0,0 +1,61 @@
++import { readFileSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++import { describe, expect, it } from "vitest";
++
++import { execf } from "../lib/exec";
++
++const node = process.execPath;
++
++describe("execf timeout handling", () => {
++  it("rejects promptly when a child ignores SIGTERM", async () => {
++    const start = Date.now();
++    // With the default SIGTERM timeout kill this promise never settles:
++    // the child ignores the signal, so execFile's callback never fires
++    // and the menubar snapshot's Promise.all hangs with it.
++    await expect(
++      execf(node, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000);"], undefined, 1000),
++    ).rejects.toThrow(/Command failed/);
++    expect(Date.now() - start).toBeLessThan(5000);
++  }, 10000);
++
++  it("rejects promptly when a grandchild holds stdout open", async () => {
++    const start = Date.now();
++    // The grandchild writes its PID to a temp file so this test can stop it
++    // in `finally`: without this, `sleep 30` keeps running after the
++    // assertion finishes.
++    const pidFile = join(tmpdir(), `execf-grandchild-${process.pid}.pid`);
++    process.env.EXECF_GRANDCHILD_PID_FILE = pidFile;
++    try {
++      await expect(
++        execf(
++          node,
++          [
++            "-e",
++            "const { spawn } = require('child_process'); const fs = require('fs'); " +
++              "const g = spawn('sleep', ['30'], { stdio: 'inherit' }); " +
++              "fs.writeFileSync(process.env.EXECF_GRANDCHILD_PID_FILE, String(g.pid));",
++          ],
++          undefined,
++          1000,
++        ),
++      ).rejects.toThrow(/Command failed/);
++      expect(Date.now() - start).toBeLessThan(5000);
++    } finally {
++      delete process.env.EXECF_GRANDCHILD_PID_FILE;
++      try {
++        const pid = Number(readFileSync(pidFile, "utf8"));
++        if (pid) process.kill(pid, "SIGKILL");
++      } catch {
++        // Grandchild already gone, or its PID was never written.
++      }
++      rmSync(pidFile, { force: true });
++    }
++  }, 10000);
++
++  it("still resolves with stdout for a well-behaved command", async () => {
++    const output = await execf(node, ["-e", "console.log('hi');"]);
++    expect(output).toBe("hi");
++  });
++});
+diff --git a/extensions/system-monitor/src/lib/exec.ts b/extensions/system-monitor/src/lib/exec.ts
+index d90c8103..aea4a097 100644
+--- a/extensions/system-monitor/src/lib/exec.ts
++++ b/extensions/system-monitor/src/lib/exec.ts
+@@ -8,9 +8,21 @@ const execFileP = promisify(execFile);
+ const COMMAND_TIMEOUT_MS = 30_000;
+ 
+ /** Shell-free command execution. Uses execFile() instead of exec() to spawn
+- *  binaries directly without /bin/sh, preventing zombie process accumulation. */
+-export const execf = async (file: string, args: string[] = [], maxBuffer?: number): Promise<string> => {
+-  const { stdout } = await execFileP(file, args, { timeout: COMMAND_TIMEOUT_MS, ...(maxBuffer ? { maxBuffer } : {}) });
++ *  binaries directly without /bin/sh, preventing zombie process accumulation.
++ *  The timeout kill uses SIGKILL, which a child cannot ignore: with the
++ *  default SIGTERM a child that ignores the signal left the promise never
++ *  settling, which wedged the menubar snapshot's Promise.all. */
++export const execf = async (
++  file: string,
++  args: string[] = [],
++  maxBuffer?: number,
++  timeoutMs = COMMAND_TIMEOUT_MS,
++): Promise<string> => {
++  const { stdout } = await execFileP(file, args, {
++    timeout: timeoutMs,
++    killSignal: "SIGKILL",
++    ...(maxBuffer ? { maxBuffer } : {}),
++  });
+   return String(stdout).trim();
+ };
+ 
