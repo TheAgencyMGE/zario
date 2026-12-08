@@ -1,6 +1,6 @@
 diff --git a/.changeset/table-row-column-count.md b/.changeset/table-row-column-count.md
 new file mode 100644
-index 0000000..0a96aa0
+index 00000000..08cce22a
 --- /dev/null
 +++ b/.changeset/table-row-column-count.md
 @@ -0,0 +1,5 @@
@@ -8,12 +8,12 @@ index 0000000..0a96aa0
 +"@nanocollective/nanocoder": patch
 +---
 +
-+Markdown tables now keep the header's column count: rows with extra cells have the extras ignored, and rows with missing cells render the missing ones empty, instead of adding an unlabeled column or merging cells. Closes #2664.
++Markdown tables now keep the header's column count: rows with extra cells have the extras ignored, and rows with missing cells render the missing ones empty, instead of adding an unlabeled column or stretching the last cell across the extra columns. Closes #2664.
 diff --git a/source/markdown-parser/table-parser.spec.ts b/source/markdown-parser/table-parser.spec.ts
-index 514da09..4f18f65 100644
+index 514da09c..716700cc 100644
 --- a/source/markdown-parser/table-parser.spec.ts
 +++ b/source/markdown-parser/table-parser.spec.ts
-@@ -170,6 +170,63 @@ test('parseMarkdownTable normalizes column count', t => {
+@@ -170,6 +170,99 @@ test('parseMarkdownTable normalizes column count', t => {
  	t.true(result.length > 0);
  });
  
@@ -29,13 +29,18 @@ index 514da09..4f18f65 100644
 +});
 +
 +test('parseMarkdownTable pads rows with missing cells', t => {
-+	const table = `| A | B |
-+|---|---|
++	// The wide row matters: on its own a short row is padded by cli-table3,
++	// so the padding only shows once another row has widened the table.
++	// This row is two cells short under a three-column header.
++	const table = `| A | B | C |
++|---|---|---|
++| 1 | 2 | 3 | 4 |
 +| x |`;
 +	const result = parseMarkdownTable(table, mockColors, 80);
 +	t.deepEqual(getRenderedCells(result), [
-+		['A', 'B'],
-+		['x', ''],
++		['A', 'B', 'C'],
++		['1', '2', '3'],
++		['x', '', ''],
 +	]);
 +});
 +
@@ -63,25 +68,56 @@ index 514da09..4f18f65 100644
 +	]);
 +});
 +
-+test('parseMarkdownTable renders an empty row as empty cells', t => {
++test('parseMarkdownTable renders a short empty row as empty cells', t => {
++	// `|   |` splits to a single empty cell, so the second column only
++	// appears because the parser pads the row. The wide row is there so
++	// the padding shows: without it cli-table3 pads the row on its own.
 +	const table = `| A | B |
 +|---|---|
-+|   |   |`;
++| 1 | 2 | 3 |
++|   |`;
 +	const result = parseMarkdownTable(table, mockColors, 80);
 +	t.deepEqual(getRenderedCells(result), [
 +		['A', 'B'],
++		['1', '2'],
 +		['', ''],
 +	]);
++});
++
++test('parseMarkdownTable ignores several extra cells in one row', t => {
++	const table = `| A | B |
++|---|---|
++| 1 | 2 | 3 | 4 | 5 |`;
++	const result = parseMarkdownTable(table, mockColors, 80);
++	t.deepEqual(getRenderedCells(result), [
++		['A', 'B'],
++		['1', '2'],
++	]);
++});
++
++test('parseMarkdownTable ignores a very long extra cell', t => {
++	const longCell = 'x'.repeat(60);
++	const table = `| A | B |
++|---|---|
++| 1 | 2 | ${longCell} |`;
++	const result = parseMarkdownTable(table, mockColors, 80);
++	t.deepEqual(getRenderedCells(result), [
++		['A', 'B'],
++		['1', '2'],
++	]);
++	t.false(result.includes(longCell));
++	const lines = stripVTControlCharacters(result).split('\n');
++	t.true(lines.every(line => line.length <= 80));
 +});
 +
  test('parseMarkdownTable strips markdown from cells', t => {
  	const table = `| Command | Description |
  |---------|-------------|
 diff --git a/source/markdown-parser/table-parser.ts b/source/markdown-parser/table-parser.ts
-index 8d83d40..584e6fd 100644
+index 8d83d40f..1eded8f6 100644
 --- a/source/markdown-parser/table-parser.ts
 +++ b/source/markdown-parser/table-parser.ts
-@@ -107,7 +107,14 @@ export function parseMarkdownTable(
+@@ -107,7 +107,15 @@ export function parseMarkdownTable(
  
  	// Extract header and data rows - clean all content
  	const header = rows[0].map(cell => cleanCell(cell));
@@ -90,9 +126,10 @@ index 8d83d40..584e6fd 100644
 +	// missing ones with empty strings, so every row draws with the same
 +	// columns instead of adding an unlabeled column or spanning cells.
 +	const dataRows = rows.slice(2).map(row => {
-+		const cells = row.map(cell => cleanCell(cell));
++		// Truncate before cleaning, so extra cells are never processed.
++		const cells = row.slice(0, header.length).map(cell => cleanCell(cell));
 +		while (cells.length < header.length) cells.push('');
-+		return cells.slice(0, header.length);
++		return cells;
 +	});
  
  	// Calculate widths from cleaned content
