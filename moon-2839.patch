@@ -59,10 +59,10 @@ index 6284de4..c67e816 100644
              let mut head_tree = self
                  .worktree
 diff --git a/crates/vcs/tests/git_test.rs b/crates/vcs/tests/git_test.rs
-index 8507caf..4bd545e 100644
+index 8507caf..3c20bc8 100644
 --- a/crates/vcs/tests/git_test.rs
 +++ b/crates/vcs/tests/git_test.rs
-@@ -1465,6 +1465,325 @@ mod git {
+@@ -1465,6 +1465,375 @@ mod git {
              );
          }
  
@@ -100,6 +100,56 @@ index 8507caf..4bd545e 100644
 +                    files: create_changed_map(
 +                        [ChangedStatus::Modified, ChangedStatus::Staged],
 +                        ["existing.txt"]
++                    ),
++                }
++            );
++        }
++
++        #[tokio::test]
++        async fn returns_only_head_changes_when_branches_have_diverged() {
++            let (sandbox, git) = create_git_sandbox("changed");
++
++            sandbox.run_git(|cmd| {
++                cmd.args(["checkout", "-b", "feature"]);
++            });
++
++            sandbox.create_file("existing.txt", "modified");
++
++            sandbox.run_git(|cmd| {
++                cmd.args(["add", "existing.txt"]);
++            });
++
++            sandbox.run_git(|cmd| {
++                cmd.args(["commit", "-m", "Modify"]);
++            });
++
++            sandbox.run_git(|cmd| {
++                cmd.args(["checkout", "master"]);
++            });
++
++            // Master diverges with its own commit instead of staying
++            // behind the base, so the merge base is the common ancestor,
++            // not the head. The direct diff must not trigger here.
++            sandbox.create_file("master.txt", "master");
++
++            sandbox.run_git(|cmd| {
++                cmd.args(["add", "master.txt"]);
++            });
++
++            sandbox.run_git(|cmd| {
++                cmd.args(["commit", "-m", "Add master file"]);
++            });
++
++            // Only master's own change is reported. If the direct diff
++            // triggered, feature's change to existing.txt would show too.
++            assert_eq!(
++                git.get_changed_files_between_revisions("feature", "master")
++                    .await
++                    .unwrap(),
++                ChangedFiles {
++                    files: create_changed_map(
++                        [ChangedStatus::Added, ChangedStatus::Staged],
++                        ["master.txt"]
 +                    ),
 +                }
 +            );
