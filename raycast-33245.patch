@@ -1,0 +1,384 @@
+diff --git a/extensions/copy-path/CHANGELOG.md b/extensions/copy-path/CHANGELOG.md
+index 1620292e5a..f4864e3e05 100644
+--- a/extensions/copy-path/CHANGELOG.md
++++ b/extensions/copy-path/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # Copy Path Changelog
+ 
++## [Support Crest Browser] - {PR_MERGE_DATE}
++
++- Copy the URL of the active tab from Crest Browser. Crest is a native app embedding Chromium with no scripting dictionary, so the URL of the focused web area is read through the macOS Accessibility API, the same way Arc's Little Arc windows and Peek previews are read.
++
+ ## [Copy faster] - 2026-12-04
+ 
+ - Read everything the command needs from the frontmost app at the same time instead of one script after another. In a browser the URL is now read about three times sooner, so switching tab right after the shortcut no longer copies the URL of the tab switched to. Other apps are faster in the same way.
+diff --git a/extensions/copy-path/README.md b/extensions/copy-path/README.md
+index 139f219155..99d2df1d5f 100644
+--- a/extensions/copy-path/README.md
++++ b/extensions/copy-path/README.md
+@@ -23,9 +23,10 @@ Copy path of the selected file or the current Finder window.
+ 
+ Copy the URL of the current tab of the browser or web app.
+ 
+-- Support Safari, Chrome, Arc, Edge, Brave, Vivaldi, Opera, Orion, SigmaOS and Yandex Browser.
++- Support Safari, Chrome, Arc, Crest, Edge, Brave, Vivaldi, Opera, Orion, SigmaOS and Yandex Browser.
+ - Support Safari Web App and Firefox browser by using an alternative method, which is not as stable as other browsers.
+ - Support the Notion desktop app. Notion is not a browser, so the command presses Notion's own **Copy Link to Current Page** menu item and copies the link it produces.
+ - Support Arc's Little Arc windows and Peek previews. Arc's scripting dictionary only knows full tabs, so the URL of the focused web area is read through the macOS Accessibility API (Raycast's existing Accessibility permission is enough).
++- Support Crest. Crest is a native app embedding Chromium with no scripting dictionary, so the URL of the focused web area is read through the macOS Accessibility API the same way.
+ 
+ 🌟🌟To make it easier and faster to use, it is recommended to set shortcut keys for the extension
+diff --git a/extensions/copy-path/src/utils/applescript-utils.ts b/extensions/copy-path/src/utils/applescript-utils.ts
+index 9a055c2fb9..9767e00984 100644
+--- a/extensions/copy-path/src/utils/applescript-utils.ts
++++ b/extensions/copy-path/src/utils/applescript-utils.ts
+@@ -1,6 +1,7 @@
+ import { runAppleScript } from "@raycast/utils";
+ import * as os from "node:os";
+ import { Application, Clipboard } from "@raycast/api";
++import { arcBundleId, crestBundleId } from "./constants";
+ 
+ const APPLESCRIPT_TIMEOUT_MS = 5000;
+ const VSCODE_SENTINEL_CLIPBOARD = "__raycast_copy_path_no_active_file__";
+@@ -395,7 +396,11 @@ export const copySafariWebAppPath = async (app: string) => {
+ // Both are plain Chromium web areas in the accessibility tree, so read the
+ // AXURL of the focused web area through the accessibility C API
+ // (System Events cannot coerce Chromium's AXURL value).
+-export const scriptArcFocusedPageUrl = `
++// Crest is the same shape: a native app embedding Chromium, so it has no
++// Chromium scripting dictionary at all and "tell application" cannot ask it
++// for the active tab. Its pages are plain Chromium web areas too, so the same
++// accessibility read applies.
++const buildFocusedPageUrlScript = (bundleId: string) => `
+ ObjC.import("Cocoa");
+ ObjC.import("ApplicationServices");
+ ObjC.bindFunction("AXUIElementCreateApplication", ["id", ["int"]]);
+@@ -433,12 +438,13 @@ function urlOf(el) {
+   const u = str(attr(el, "AXURL"));
+   return u && u.indexOf("http") === 0 ? u : "";
+ }
++const bundleId = ${JSON.stringify(bundleId)};
+ // The first lookup in a new process can come back empty while other scripts are
+-// starting, although Arc is running, so ask again for a moment.
+-let apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier("company.thebrowser.Browser");
++// starting, although the browser is running, so ask again for a moment.
++let apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundleId);
+ for (let i = 0; i < 50 && Number(apps.count) === 0; i++) {
+   $.NSThread.sleepForTimeInterval(0.002);
+-  apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier("company.thebrowser.Browser");
++  apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundleId);
+ }
+ let result = "";
+ if (apps.count > 0) {
+@@ -460,9 +466,13 @@ if (apps.count > 0) {
+ result;
+ `;
+ 
+-export const getArcFocusedPageUrl = async () => {
++export const scriptArcFocusedPageUrl = buildFocusedPageUrlScript(arcBundleId);
++
++export const scriptCrestFocusedPageUrl = buildFocusedPageUrlScript(crestBundleId);
++
++const getFocusedPageUrl = async (script: string) => {
+   try {
+-    const url = await runAppleScript(scriptArcFocusedPageUrl, {
++    const url = await runAppleScript(script, {
+       language: "JavaScript",
+       timeout: APPLESCRIPT_TIMEOUT_MS,
+     });
+@@ -472,6 +482,10 @@ export const getArcFocusedPageUrl = async () => {
+   }
+ };
+ 
++export const getArcFocusedPageUrl = async () => getFocusedPageUrl(scriptArcFocusedPageUrl);
++
++export const getCrestFocusedPageUrl = async () => getFocusedPageUrl(scriptCrestFocusedPageUrl);
++
+ // Notion desktop app.
+ // Notion is not scriptable and does not expose the page URL through the
+ // accessibility tree, but its Edit menu has "Copy Link to Current Page" (⌘L).
+diff --git a/extensions/copy-path/src/utils/common-utils.ts b/extensions/copy-path/src/utils/common-utils.ts
+index c7051342f7..01e66dec78 100644
+--- a/extensions/copy-path/src/utils/common-utils.ts
++++ b/extensions/copy-path/src/utils/common-utils.ts
+@@ -7,6 +7,7 @@ import {
+   getFocusWindowTitle,
+   getQSpacePathUrls,
+   getArcFocusedPageUrl,
++  getCrestFocusedPageUrl,
+   getNotionPageUrl,
+   getVSCodeActiveFilePath,
+   getWebkitBrowserPath,
+@@ -36,7 +37,7 @@ import parseUrl from "parse-url";
+ import { formatHomePath, formatPathHUD } from "./path-format";
+ import { getSelectedPickerPaths } from "./picker-selection";
+ import * as os from "node:os";
+-import { arcBundleId, firefoxBrowsers, notionBundleId, vsCodeBundleIds } from "./constants";
++import { arcBundleId, crestBundleId, firefoxBrowsers, notionBundleId, vsCodeBundleIds } from "./constants";
+ 
+ export const isEmpty = (string: string | null | undefined) => {
+   return !(string != null && String(string).length > 0);
+@@ -54,6 +55,7 @@ const createReads = (app: Application) => ({
+   pickerPaths: once(() => getSelectedPickerPaths(app)),
+   windowPath: once(() => getFocusWindowPath(app)),
+   arcUrl: once(() => getArcFocusedPageUrl()),
++  crestUrl: once(() => getCrestFocusedPageUrl()),
+   chromiumUrl: once(() => getChromiumBrowserPath(app)),
+   webkitUrl: once(() => getWebkitBrowserPath(app.name)),
+   windowTitle: once(() => getFocusWindowTitle(app)),
+@@ -80,6 +82,9 @@ export const startReads = (app: Application) => {
+     if (app.bundleId === arcBundleId) {
+       reads.arcUrl();
+     }
++    if (app.bundleId === crestBundleId) {
++      reads.crestUrl();
++    }
+     // The scripts compete for the app's attention, so the ones that are only needed
+     // when the app is not a Chromium browser wait until that is known.
+     reads.chromiumUrl().then((url) => {
+@@ -188,7 +193,14 @@ const tryCopyBrowserUrl = async (app: Application) => {
+   // Arc: Little Arc windows and Peek previews are not reachable through Arc's
+   // scripting dictionary, so read the focused web area first; otherwise the
+   // underlying tab of the main window would be copied.
+-  let url = app.bundleId === arcBundleId ? await readsFor(app).arcUrl() : "";
++  // Crest: a native app embedding Chromium with no scripting dictionary at
++  // all, so read the focused web area the same way.
++  let url = "";
++  if (app.bundleId === arcBundleId) {
++    url = await readsFor(app).arcUrl();
++  } else if (app.bundleId === crestBundleId) {
++    url = await readsFor(app).crestUrl();
++  }
+   // Notion: the desktop app is not a browser, so ask it to copy the page link.
+   if (app.bundleId === notionBundleId) {
+     url = await getNotionPageUrl(app);
+diff --git a/extensions/copy-path/src/utils/constants.ts b/extensions/copy-path/src/utils/constants.ts
+index fcefef4863..cd57640114 100644
+--- a/extensions/copy-path/src/utils/constants.ts
++++ b/extensions/copy-path/src/utils/constants.ts
+@@ -11,4 +11,6 @@ export const firefoxBrowsers = ["firefox", "zen"];
+ 
+ export const arcBundleId = "company.thebrowser.Browser";
+ 
++export const crestBundleId = "com.pauldavis.crest";
++
+ export const notionBundleId = "notion.id";
+diff --git a/extensions/copy-path/tests/chromium-instance.test.cjs b/extensions/copy-path/tests/chromium-instance.test.cjs
+index ee3eb8a27b..57ceb91ab1 100644
+--- a/extensions/copy-path/tests/chromium-instance.test.cjs
++++ b/extensions/copy-path/tests/chromium-instance.test.cjs
+@@ -9,12 +9,25 @@ const CHROME = { name: "Google Chrome", bundleId: "com.google.Chrome", path: "/A
+ const USER_TAB = "https://example.com/the-tab-in-use";
+ const AUTOMATION_TAB = "https://example.com/a-hidden-automation-page";
+ 
++// The bundle identifiers, read from src/utils/constants.ts so the mock cannot
++// drift from the file the extension ships.
++function bundleIds() {
++  const source = fs.readFileSync(path.join(__dirname, "..", "src/utils/constants.ts"), "utf8");
++  const value = (name) => {
++    const match = source.match(new RegExp(`export const ${name} = "([^"]+)";`));
++    assert.ok(match, `constants.ts exports a ${name}`);
++    return match[1];
++  };
++  return { arcBundleId: value("arcBundleId"), crestBundleId: value("crestBundleId") };
++}
++
+ // Loads applescript-utils.ts with fake scripts. frontInstance plays the script that
+ // asks the frontmost instance by process ID, byName the "tell application" script.
+ function load({ frontInstance, byName }) {
+   const calls = [];
+   const mocks = {
+     "@raycast/api": {},
++    "./constants": bundleIds(),
+     "@raycast/utils": {
+       runAppleScript: async (script, options) => {
+         if (options?.language === "JavaScript") {
+diff --git a/extensions/copy-path/tests/crest-focused-page.test.cjs b/extensions/copy-path/tests/crest-focused-page.test.cjs
+new file mode 100644
+index 0000000000..5d927be3a0
+--- /dev/null
++++ b/extensions/copy-path/tests/crest-focused-page.test.cjs
+@@ -0,0 +1,97 @@
++const assert = require("node:assert/strict");
++const { test } = require("node:test");
++const fs = require("node:fs");
++const vm = require("node:vm");
++const ts = require("typescript");
++const path = require("node:path");
++
++const CREST_TAB = "https://example.com/the-crest-tab";
++const ARC_TAB = "https://example.com/the-arc-tab";
++
++// The bundle identifiers, read from src/utils/constants.ts so the mock cannot
++// drift from the file the extension ships.
++function bundleIds() {
++  const source = fs.readFileSync(path.join(__dirname, "..", "src/utils/constants.ts"), "utf8");
++  const value = (name) => {
++    const match = source.match(new RegExp(`export const ${name} = "([^"]+)";`));
++    assert.ok(match, `constants.ts exports a ${name}`);
++    return match[1];
++  };
++  return { arcBundleId: value("arcBundleId"), crestBundleId: value("crestBundleId") };
++}
++
++// Loads applescript-utils.ts with a fake runAppleScript. The handler receives
++// the script and returns what the script run would return.
++function load(runAppleScript) {
++  const mocks = {
++    "@raycast/api": {},
++    "./constants": bundleIds(),
++    "@raycast/utils": { runAppleScript },
++  };
++  const exports = {};
++  const file = path.join(__dirname, "..", "src/utils/applescript-utils.ts");
++  const js = ts.transpileModule(fs.readFileSync(file, "utf8"), {
++    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
++  }).outputText;
++  vm.runInNewContext(js, {
++    exports,
++    require: (id) => (Object.hasOwn(mocks, id) ? mocks[id] : require(id)),
++    console,
++    setTimeout,
++  });
++  return exports;
++}
++
++test("Crest script asks the running app by Crest's bundle identifier", () => {
++  const { scriptCrestFocusedPageUrl } = load(() => "");
++  const bundleId = bundleIds().crestBundleId;
++  assert.equal(bundleId, "com.pauldavis.crest");
++  assert.match(scriptCrestFocusedPageUrl, new RegExp(`const bundleId = "${bundleId.replace(/\./g, "\\.")}";`));
++  assert.match(scriptCrestFocusedPageUrl, /runningApplicationsWithBundleIdentifier\(bundleId\)/);
++  assert.doesNotMatch(scriptCrestFocusedPageUrl, /company\.thebrowser\.Browser/);
++});
++
++test("Crest script reads the focused web area's URL through the accessibility API", () => {
++  const { scriptCrestFocusedPageUrl } = load(() => "");
++  assert.match(scriptCrestFocusedPageUrl, /AXWebArea/);
++  assert.match(scriptCrestFocusedPageUrl, /AXURL/);
++  assert.match(scriptCrestFocusedPageUrl, /AXFocusedUIElement/);
++  assert.doesNotMatch(scriptCrestFocusedPageUrl, /active tab/);
++});
++
++test("Arc script is unchanged by the shared builder", () => {
++  const { scriptArcFocusedPageUrl, scriptCrestFocusedPageUrl } = load(() => "");
++  assert.match(scriptArcFocusedPageUrl, /const bundleId = "company\.thebrowser\.Browser";/);
++  assert.doesNotMatch(scriptArcFocusedPageUrl, /com\.pauldavis\.crest/);
++  const normalize = (script) => script.replace(/const bundleId = "[^"]+";/, 'const bundleId = "";');
++  assert.equal(normalize(scriptArcFocusedPageUrl), normalize(scriptCrestFocusedPageUrl));
++});
++
++test("returns the tab URL the Crest script reports", async () => {
++  let asked;
++  const { getCrestFocusedPageUrl, scriptCrestFocusedPageUrl } = load(async (script, options) => {
++    asked = { script, options };
++    return CREST_TAB;
++  });
++  assert.equal(await getCrestFocusedPageUrl(), CREST_TAB);
++  assert.equal(asked.script, scriptCrestFocusedPageUrl);
++  assert.equal(asked.options.language, "JavaScript");
++  assert.equal(asked.options.timeout, 5000);
++});
++
++test("returns an empty string when the Crest script reports no http URL", async () => {
++  const { getCrestFocusedPageUrl } = load(async () => "about:blank");
++  assert.equal(await getCrestFocusedPageUrl(), "");
++});
++
++test("returns an empty string when the Crest script fails", async () => {
++  const { getCrestFocusedPageUrl } = load(async () => {
++    throw new Error("Application isn't running");
++  });
++  assert.equal(await getCrestFocusedPageUrl(), "");
++});
++
++test("Arc focused page read still works", async () => {
++  const { getArcFocusedPageUrl } = load(async () => ARC_TAB);
++  assert.equal(await getArcFocusedPageUrl(), ARC_TAB);
++});
+diff --git a/extensions/copy-path/tests/notion-link.test.cjs b/extensions/copy-path/tests/notion-link.test.cjs
+index 3d363945dd..f099af3788 100644
+--- a/extensions/copy-path/tests/notion-link.test.cjs
++++ b/extensions/copy-path/tests/notion-link.test.cjs
+@@ -8,6 +8,18 @@ const path = require("node:path");
+ const NOTION = { name: "Notion", bundleId: "notion.id", path: "/Applications/Notion.app" };
+ const LINK = "https://app.notion.com/p/workspace/Page-0123456789abcdef0123456789abcdef?source=copy_link";
+ 
++// The bundle identifiers, read from src/utils/constants.ts so the mock cannot
++// drift from the file the extension ships.
++function bundleIds() {
++  const source = fs.readFileSync(path.join(__dirname, "..", "src/utils/constants.ts"), "utf8");
++  const value = (name) => {
++    const match = source.match(new RegExp(`export const ${name} = "([^"]+)";`));
++    assert.ok(match, `constants.ts exports a ${name}`);
++    return match[1];
++  };
++  return { arcBundleId: value("arcBundleId"), crestBundleId: value("crestBundleId") };
++}
++
+ // Loads applescript-utils.ts with a fake clipboard and a fake Notion. Each handler
+ // plays Notion's part for one action and returns what the AppleScript would return:
+ // copyLink for the Copy Link to Current Page menu item (⌘L), copySelection for
+@@ -31,6 +43,7 @@ function load(initialClipboard, notion) {
+   };
+   const mocks = {
+     "@raycast/api": { Clipboard: clipboard },
++    "./constants": bundleIds(),
+     "@raycast/utils": {
+       runAppleScript: async (script) => {
+         if (script.includes("key code 53")) return run("dismiss");
+diff --git a/extensions/copy-path/tests/read-order.test.cjs b/extensions/copy-path/tests/read-order.test.cjs
+index 7e0ca61b77..9b4254110c 100644
+--- a/extensions/copy-path/tests/read-order.test.cjs
++++ b/extensions/copy-path/tests/read-order.test.cjs
+@@ -33,6 +33,7 @@ function context(answers = {}, preferences = {}) {
+     "./applescript-utils": {
+       getFocusWindowPath: read("windowPath", ""),
+       getArcFocusedPageUrl: read("arc", ""),
++      getCrestFocusedPageUrl: read("crest", ""),
+       getChromiumBrowserPath: read("chromium", ""),
+       getWebkitBrowserPath: read("webkit", ""),
+       getFocusWindowTitle: read("windowTitle", ""),
+@@ -41,6 +42,7 @@ function context(answers = {}, preferences = {}) {
+     },
+     "./constants": {
+       arcBundleId: "company.thebrowser.Browser",
++      crestBundleId: "com.pauldavis.crest",
+       notionBundleId: "notion.id",
+       vsCodeBundleIds: ["com.microsoft.VSCode"],
+       firefoxBrowsers: ["firefox"],
+@@ -139,6 +141,34 @@ test("reads the focused page of Arc at the start too", () => {
+   assert.deepEqual(started, ["arc", "chromium", "picker", "windowPath"]);
+ });
+ 
++test("starts the focused page read at the start for Crest too", () => {
++  const { utils, started } = context();
++  utils.startReads({ name: "Crest", bundleId: "com.pauldavis.crest", path: "/Applications/Crest.app" });
++  assert.deepEqual(started, ["crest", "chromium", "picker", "windowPath"]);
++});
++
++test("copies the Crest URL before the Chromium one", async () => {
++  const { utils, started, copies } = context({ crest: TAB, chromium: "https://example.com/the-chromium-tab" });
++  await copyFrom(utils, { name: "Crest", bundleId: "com.pauldavis.crest", path: "/Applications/Crest.app" });
++  assert.deepEqual(copies, [TAB]);
++  assert.deepEqual(started, ["crest", "chromium", "picker", "windowPath"]);
++  assert.ok(!started.includes("webkit"));
++});
++
++test("copies the Arc URL before the Chromium one", async () => {
++  const { utils, started, copies } = context({ arc: TAB, chromium: "https://example.com/the-chromium-tab" });
++  await copyFrom(utils, { name: "Arc", bundleId: "company.thebrowser.Browser", path: "/Applications/Arc.app" });
++  assert.deepEqual(copies, [TAB]);
++  assert.deepEqual(started, ["arc", "chromium", "picker", "windowPath"]);
++  assert.ok(!started.includes("webkit"));
++});
++
++test("falls back to the Chromium read when Crest reports nothing", async () => {
++  const { utils, copies } = context({ crest: "", chromium: TAB });
++  await copyFrom(utils, { name: "Crest", bundleId: "com.pauldavis.crest", path: "/Applications/Crest.app" });
++  assert.deepEqual(copies, [TAB]);
++});
++
+ test("starts no browser script for VS Code, and presses its shortcut only after the picker check", async () => {
+   let answerPicker;
+   const code = { name: "Code", bundleId: "com.microsoft.VSCode", path: "/Applications/Visual Studio Code.app" };
