@@ -125,7 +125,7 @@ Closes #15
 
 ## How I tested it
 
-- [x] `npm run typecheck && npm run lint && npm test && npm run build` in each package I touched: `npm test` had 746 pass, 5 fail (pre-existing, see Ran), 4 skipped
+- [x] `npm run typecheck && npm run lint && npm test && npm run build` in each package I touched: `npm test` had 746 pass, 9 fail (see Ran), 4 skipped
 - [x] `node scripts/check-boundaries.mjs`
 - [x] `scripts/check-bundle.sh`, if `packages/core`, `p2p`, `codex-bridge` or `mods/claude/peer2peer/bin` changed (bundle rebuilt and committed)
 - [x] The Claude mod tests, if `mods/claude/peer2peer` changed: integration vitest 22 pass; `claude plugin test` not run
@@ -134,16 +134,17 @@ Closes #15
 
 Ran:
 
-- `npx vitest run src/__tests__/completion.test.ts src/__tests__/cli.test.ts`: 25 pass, 0 fail (12 new completion tests + 13 existing CLI tests).
-- The new tests fail without the change: with only the `cli.ts` wiring stashed, 7 of 12 fail (the 5 pure-generator tests still pass, as they should).
+- `npx vitest run src/__tests__/completion.test.ts src/__tests__/cli.test.ts`: 29 pass, 0 fail (16 completion tests + 13 CLI tests).
+- The new tests fail without the change: with the previous generator restored, 9 of 16 fail (the 7 tests that do not touch the new behaviour still pass, as they should).
 - `npm run typecheck` in `packages/p2p` (`tsc --noEmit`): clean, no errors.
 - `npm run lint` in `packages/p2p` (`eslint src`): clean, no warnings.
 - `npm run build` in `packages/p2p` (`tsc -p tsconfig.build.json` plus postbuild): clean.
-- `npm test` in `packages/p2p` (full suite, incl. integration tests): 755 tests, 746 pass, 5 fail, 4 skipped (64 files). The 5 failures are pre-existing on the clean tree (hangs, interactive, person-token, private-relay, sandbox; the projects-folders timing failure from Dec 5 passed this run). None of the 5 failing files mentions completion, and the `cli.ts` diff is unchanged since Dec 5. The 4 skipped are 3 keystore tests and 1 compat-matrix test. The fish tests run for real with fish 3.7.0 installed. The bundle test passes with the rebuilt bundle.
+- `npm test` in `packages/p2p` (full suite, incl. integration tests): 759 tests, 746 pass, 9 fail, 4 skipped (64 files). The 9 failures are hangs, interactive, person-token, private-relay and sandbox (the same test names verified pre-existing on the clean tree in earlier rounds), plus projects and xstate (both fail on the clean tree too), plus projects-folders and redos (both passed on retry with this change and on the clean tree, so they are timing flakes on this VM). None of the 9 failing files mentions completion. The fish tests run for real with fish 3.7.0 installed. The bundle test passes with the rebuilt bundle.
 - `node scripts/check-boundaries.mjs`: boundaries ok.
-- `scripts/check-bundle.sh`: passes: `p2p.mjs matches a fresh build (1926831 bytes)`, `hooks/redact.ts matches core`, `defaults.json is the empty list`.
+- `scripts/check-bundle.sh`: passes: `p2p.mjs matches a fresh build (1930507 bytes)`, `hooks/redact.ts matches core`, `defaults.json is the empty list`.
 - The Claude mod integration tests (`packages/p2p/node_modules/.bin/vitest run --config mods/claude/peer2peer/integration/vitest.config.mjs`): 22 pass, 0 fail (6 files). `claude plugin test` not run.
-- The zsh script ends with a guarded `_p2p` call, so the first TAB after install already completes; the call is skipped when the script is sourced outside a completion context.
+- The zsh script ends with a guarded `_p2p` call, so the first TAB after install already completes (the test asserts the load-time output lists the top-level commands); the call is skipped when the script is sourced outside a completion context, and sourcing there exits 0 with no output.
+- The new tests cover flags after a positional argument (`p2p session roster sid123 --`, `p2p invite alice --`), the real-Bash split of `--flag=value` into `--flag`, `=`, `value` words, end of options (`--`, in all three shells), and short flags (`-y`, `-h`, and a short value flag).
 
 ## Security checklist
 
@@ -163,12 +164,12 @@ Ran:
 
 ## Diff summary
 
-5 files, +1215 lines, −12 lines (see `peer2peer-15.patch`, regenerated Dec 8, 2026 after fix round 2):
-- `packages/p2p/src/completion.ts` (new): +380 lines: the tree walker and the bash/zsh/fish generators.
-- `packages/p2p/src/__tests__/completion.test.ts` (new): +498 lines: 12 tests.
+5 files, +1665 lines, −12 lines (see `peer2peer-15.patch`, regenerated Dec 8, 2026 after fix round 3):
+- `packages/p2p/src/completion.ts` (new): +455 lines: the tree walker and the bash/zsh/fish generators.
+- `packages/p2p/src/__tests__/completion.test.ts` (new): +812 lines: 16 tests.
 - `packages/p2p/src/cli.ts`: +9: the `completion <shell>` registration and import.
 - `packages/p2p/README.md`: +13: Commands-table row, the "Shell completions" subsection, and the Bash 4.2 note.
-- `mods/claude/peer2peer/bin/p2p.mjs` (rebuilt bundle): +315/−12 (1,926,831 bytes, SHA-256 `2032e1554ff05ab05dddea5239978cec35ca3ac10d5aa4db0e2840c55cc722bb`).
+- `mods/claude/peer2peer/bin/p2p.mjs` (rebuilt bundle): +388/−12 (1,930,507 bytes, SHA-256 `58eea891233bde7639369c8dc477856f1a75ac448710d6c8614ed128e2d86159`).
 
 Base commit: `843c669` ("docs: design note for reaching a home relay through tailcat (#29) (#164)"), fresh `--depth 1` clone 2026-12-04.
 
@@ -180,7 +181,7 @@ Repo: fresh `--depth 1` clone at `~/workspace/claude-oss-100/.scratch/peer2peer-
    Result: **all four build clean** (Node v24.22.1).
 2. **Focused suite after the fix** — `npx vitest run src/__tests__/completion.test.ts src/__tests__/cli.test.ts`.
    Result: **PASS, 24/24** (11 new + 13 existing), 0 fail. The 11 completion tests: tree walk, 3 print-a-script tests, unknown shell, bash through bash, zsh through zsh, fish through fish (fish 3.7.0), fish quoting, and 2 synthetic path-walk tests (bash + zsh). Also verified on a fresh clone with the regenerated patch: 11/11 completion tests pass there too.
-3. **Negative control** — `git stash push packages/p2p/src/cli.ts` (wiring only), same test file.
+3. **Wiring-stash check** — `git stash push packages/p2p/src/cli.ts` (wiring only), same test file.
    Result: **6 of 7 FAILED** (all CLI-level and both shell-spawn tests; the pure-generator unit test passed, as it should — `completion.ts` was still present). `git stash pop` restored the wiring; 7/7 pass again.
 4. **Manual shell checks (before the test file existed)** — generated scripts via `node dist/bin.js completion <shell>`; bash sourced and driven through `COMP_WORDS`/`COMP_CWORD`/`_p2p`; zsh sourced with stubbed `compadd`/`_describe` plus `zsh -n` syntax check; fish script read line by line.
    Result: bash `p2p ci<TAB>` → `circle`; `p2p circle <TAB>` → all 10 circle subcommands + `--help`; `p2p circle invite --<TAB>` → `--help --json --link`; `p2p completion <TAB>` → `--help bash zsh fish`; `p2p send --to <TAB>` → nothing; `p2p <TAB>` → all 41 top-level commands, no `home`. Zsh: same cases correct, descriptions render with `\:` escaping, `home:` count 0. Fish: conditions verified by reading (top-level `__fish_use_subcommand`, deeper `__fish_seen_subcommand_from` chains, `-l`/`-r` flags, `-a 'bash zsh fish'` values, `-a home` count 0). Unknown shell `tcsh` exits 1 with `p2p: usage: unknown shell "tcsh": want bash, zsh or fish`; missing argument exits 1 with commander's own error.
@@ -243,7 +244,7 @@ the Dec 5 patch (5 files, +1129/-12). Do not submit it as-is.
 - (9) Fish test gap: VERIFIED-REAL. The path-walk describe block tests bash and zsh only; no fish case covers `=value` or optional flags. Fix: a new fish path-walk test (prepared below, unrun: no fish binary on this VM).
 - (10) README install lines assume directories exist: VERIFIED-REAL. All three README redirects and all three script-header install lines use bare `>` with no `mkdir -p`; `~/.zsh/completions` and `~/.local/share/bash-completion/completions` typically do not exist. Fix: `mkdir -p ... &&` prefix in README and in all three headers.
 - (11) False `safeTerminal` claim in the body: WRONG. `cli.ts:234` wraps the program `io` with `safeTerminal` (`out: (s) => deps.io.out(safeTerminal(s))`), the `io` in scope for the completion action is built from that wrapped object (lines 235-242), and the action calls `io.out(generateCompletion(program, shell))`, so descriptions DO pass through `safeTerminal`. `safeTerminal` (format.ts:255-258) strips C0 (except tab/newline), DEL, C1, U+2028/9, format characters and lone surrogates. The claim stays in the body, reworded to add that newlines are kept by `safeTerminal` and are replaced with spaces by the generator instead.
-- (12) Stale negative-control count: VERIFIED-REAL. The body and this file said "6 of 7 fail", measured when the test file had 7 tests. The file now has 11 tests: 7 depend on the `cli.ts` wiring (3 it.each print-a-script cases, unknown shell, bash, zsh, fish) and 4 are pure-generator (tree walk, fish quoting, bash walk, zsh walk). Computed true numbers with fish installed: 7 of 11 fail, 4 pass. With the new fish path-walk test (12 tests): 7 of 12 fail, 5 pass. The re-run itself is BLOCKED (see below), so these are computed from the test file, not measured; the body carries the 7-of-12 numbers and they must be confirmed by the re-run before submit.
+- (12) Stale wiring-stash count: VERIFIED-REAL. The body and this file said "6 of 7 fail", measured when the test file had 7 tests. The file now has 11 tests: 7 depend on the `cli.ts` wiring (3 it.each print-a-script cases, unknown shell, bash, zsh, fish) and 4 are pure-generator (tree walk, fish quoting, bash walk, zsh walk). Computed true numbers with fish installed: 7 of 11 fail, 4 pass. With the new fish path-walk test (12 tests): 7 of 12 fail, 5 pass. The re-run itself is BLOCKED (see below), so these are computed from the test file, not measured; the body carries the 7-of-12 numbers and they must be confirmed by the re-run before submit.
 - (13) Misleading checkboxes: VERIFIED-REAL. The body ticked the `npm run typecheck && npm run lint && npm test && npm run build` line even though `npm test` had 6 failures and skipped both fish tests, and ticked "The Claude mod tests" even though the `claude plugin test` half was not run (both confirmed in the test evidence above). Fixed in the new body: each line now states exactly what passed and what was skipped.
 - (14) AI-writing tells in the body: VERIFIED-REAL. The body contained "The `claude plugin test` runner was not available here", "fish was not installed during that run", "Fish 3.7.0 was installed for the check", the long manual shell-check dump duplicating what the automated tests assert, and every security box ticked including two inapplicable ones. Fixed in the new body: narration cut, the manual dump replaced by one line about the guarded zsh call, and the two inapplicable security items marked N/A with reasons. No em dashes anywhere in the new body (checked: 0).
 
@@ -418,7 +419,7 @@ values and optional flags" describe block (after the zsh test):
 ### Expected numbers after the fixes (unmeasured, pending re-run)
 
 - Completion tests: 12 (was 11). Focused suite (`completion.test.ts` + `cli.test.ts`): 25 tests (12 + 13).
-- Negative control (wiring stashed, fish installed): 7 of 12 fail, 5 pure-generator pass. Without fish: 6 fail, 3 pass, 3 skip.
+- Wiring-stash check (wiring stashed, fish installed): 7 of 12 fail, 5 pure-generator pass. Without fish: 6 fail, 3 pass, 3 skip.
 - Full `npm test` in `packages/p2p`: 755 tests if fish is installed (743 pass expected), 754 with one more skip if not.
 - Bundle `p2p.mjs` WILL change (completion.ts changes). The body line quoting `1925287 bytes` is the Dec 5 size and must be updated with the rebuilt size and SHA-256 after `npm run bundle`.
 
@@ -432,7 +433,7 @@ processed (same question as the Dec 7 clone safeguard):
 
 - applying the prepared fixes to `completion.ts`, `completion.test.ts`, `README.md`
 - focused vitest suite, fish tests (needs fish 3.7.0 reinstalled; it is not on this VM), typecheck, lint, build
-- negative-control re-run and true counts
+- wiring-stash re-run and true counts
 - regenerating `peer2peer-15.patch` (`git diff` against base `843c669`, still 5 files)
 - rebuilding the bundle and restaging `upload/p2p.mjs` with new size/SHA-256
 - `git apply --check` of the regenerated patch on a fresh checkout of the base commit
@@ -503,7 +504,7 @@ corrected to the measured behavior:
   src/__tests__/completion.test.ts src/__tests__/cli.test.ts`: **25 pass,
   0 fail** (12 completion + 13 CLI). Matches the EXPECTED numbers exactly.
   Without fish (before install): 22 pass, 3 skipped.
-- Negative control, fish installed: stash only the `cli.ts` wiring, run the
+- Wiring-stash check, fish installed: stash only the `cli.ts` wiring, run the
   completion tests: **7 of 12 fail, 5 pass**. Matches the EXPECTED numbers
   exactly; the body numbers are now measured, not computed. Without fish:
   6 fail, 3 pass, 3 skip. (First stash attempt failed because the test
@@ -549,8 +550,186 @@ corrected to the measured behavior:
 ### PR body status
 
 The body in "Proposed PR body" above now matches measured reality: the
-focused-suite line (25 pass, 0 fail), the negative-control line (7 of 12
+focused-suite line (25 pass, 0 fail), the wiring-stash line (7 of 12
 fail), the full-suite numbers (746 pass, 5 fail, 4 skipped), and the bundle
 size (1926831) are all measured Dec 8. Body checked: 0 em dashes. The
 body still needs a fresh Gemini Neon verification in a new chat before any
+submit, since the patch changed after the Dec 8 FAIL.
+
+## Fix round 3 (Dec 8, 2026, Gemini findings on the Dec 8 patch)
+
+Gemini returned new findings on the round-2 patch. Every finding was
+checked against the files (and, where it mattered, against the shells
+themselves in live sessions) before fixing. All work was done in the
+existing clone at `~/workspace/claude-oss-100/.scratch/peer2peer-15/`;
+no new clone was created. Nothing was submitted, no PR opened, no comment
+posted, no browser task started.
+
+### Verdicts
+
+- (1) Bash and zsh break flag completion after any positional argument:
+  VERIFIED-REAL. Both walks append every non-flag word to `path`
+  (completion.ts, bash walk `path+=("$w")`, zsh walk `path+=("$w")`), so
+  `p2p session roster sid123 --` builds the key `session roster sid123`
+  and offers nothing. Grounded in the real tree: `roster <sid>` takes a
+  positional (cli.ts:2029) and `invite [label]` / `circle invite [cid]
+  [user]` take positionals (cli.ts:1223, 1622). Proved live: the old
+  script offered nothing for both lines through bash and zsh. Fish is
+  NOT affected: its conditions are built on `__fish_seen_subcommand_from`,
+  and `p2p session roster sid123 --` and `p2p invite alice --` both offer
+  the right flags through fish 3.7.0. Fix: the walk appends a word to the
+  path only when it is a subcommand of the current path; a positional is
+  ignored for path purposes.
+- (2) Bash `--flag=value` breaks under real Bash COMP_WORDBREAKS:
+  VERIFIED-REAL, with a live interactive bash session over a pty as proof.
+  Real Bash splits `--token=abc` into three words (`--token`, `=`, `abc`),
+  and `--token=` plus TAB gives words `p2p group --token =` with the
+  cursor on `=`. The test had passed `--token=abc` as one word, which
+  masked it. With the split words the old walk swallowed `=` as the flag
+  value and then appended `abc` to the path, so `p2p group --token=abc
+  sub --` offered nothing. Fix: after a value flag, the walk skips a bare
+  `=` word and the word after it, and completing with the previous word
+  `=` or `=value` offers nothing. Zsh does not split on `=` (its `words`
+  are whitespace-separated), so no zsh change was needed for the split;
+  the zsh walk gained the matching guard for a previous word of the form
+  `--flag=` (typing a value after `--token=` offered subcommands).
+- (3) Zsh first-TAB output and non-completion sourcing never tested:
+  VERIFIED-REAL. The zsh test set `words`/`CURRENT` before sourcing, so
+  the load-time call ran, but its output fell before the first `==`
+  marker and no assertion read it; and no test sourced the script without
+  `words`/`CURRENT` set. Fix: the test now asserts the load-time output
+  lists the top-level commands, and a new test sources the script with no
+  completion context (and again after `compinit -D -u`) and asserts exit 0,
+  no output, and `_p2p` defined. That test caught a real wart: the old
+  `&&` trailing calls made the script exit 1 when sourced directly
+  (measured: exit 1, no stderr, `_p2p` defined). The trailing calls are
+  now `if` statements, so sourcing directly exits 0.
+- (4) DCO sign-off checklist item unchecked: process only. Left unchecked
+  in the draft, per the task; it gets ticked at submit time with
+  `git commit -s` signed commits.
+
+### Latent items
+
+- End-of-options `--`: VERIFIED-REAL in bash and zsh, NOT in fish. Bash
+  and zsh offered flags after `--` (`p2p circle invite -- --` offered the
+  invite flags). Fish already suppresses flag offers after `--` (measured
+  with `complete -C` on fish 3.7.0: nothing offered). Fix: both walks set
+  a `noflags` flag on `--` and offer only subcommands and values past it;
+  a value flag does not swallow `--` as its value.
+- Short flags ignored in `collect()`: VERIFIED-REAL as a gap, harmless
+  for the path walk today. The only short flags in the CLI are boolean
+  `-y` (5 occurrences, all `--yes`, cli.ts:565, 980, 1309, 1554, 1648) and
+  the auto-added `-h`; no short value flag exists, so the old walk could
+  not be poisoned by one. Fix anyway: `collect()` now keeps short flags
+  in their own lists (boolean, value, optional), the bash/zsh tables
+  merge them into the flag word lists, fish emits them with `-s`, and the
+  fish `__p2p_first_is` helper skips the word after a short value flag.
+  `-h` is offered alongside the already-synthesised `--help`, so `p2p
+  completion <TAB>` now offers `--help -h bash zsh fish` in bash.
+- PR body "Ran:" dates: VERIFIED-REAL. The full-suite bullet said "the
+  projects-folders timing failure from Dec 5 passed this run" and "the
+  `cli.ts` diff is unchanged since Dec 5". Both date phrases are cut;
+  the second now reads "unchanged from the clean-tree check".
+
+### What was applied
+
+`packages/p2p/src/completion.ts`: `collect()` gains `shortFlags`,
+`shortValueFlags`, `shortOptionalFlags` (plus a `dedupSort` helper) and
+synthesises `-h` next to `--help`. Bash walk: only subcommands extend the
+path; `=` split handling after value flags; `--` sets `noflags` and
+narrows the offered words; previous word `=` or `=value` offers nothing.
+Zsh walk: same path and `--` fixes; previous word `--flag=` offers
+nothing; trailing calls changed to `if` form. Fish generator: `-s` lines
+for short flags and short value/optional lists in `__p2p_first_is`.
+
+`packages/p2p/src/__tests__/completion.test.ts`: 16 tests (was 12). New:
+zsh sourcing test (no context, plus after compinit); short-flags describe
+block (bash, zsh, fish, synthetic tree with `-t` value flag and `-y`).
+Extended: bash/zsh real-shell tests (positional cases, `--` cases,
+`join -` short-flag case, `p2p completion` now expects `--help -h bash
+zsh fish`); bash synthetic test (real-Bash `=` split words, value-after-`=`
+cases); zsh synthetic test (`--flag=` previous-word case, `--` cases);
+fish real-shell test (positional cases, `--` case, `join -` case).
+First-TAB output is now asserted in the zsh real-shell test. One test
+correction found by the control run: the zsh short-flag assertions used
+plain `toContain` on a joined string, and `-y` is a substring of `--yes`
+(and `-t` of `--token`, `-h` of `--help`), so they passed even without
+short flags; both zsh short assertions now check word membership.
+
+### Measured results (all Dec 8, 2026, in the existing clone)
+
+- Focused suite, fish installed: `npx vitest run
+  src/__tests__/completion.test.ts src/__tests__/cli.test.ts`: **29 pass,
+  0 fail** (16 completion + 13 CLI).
+- Wiring-stash check with the previous generator restored (round-2
+  `completion.ts` swapped in, new test file kept): **9 of 16 fail, 7
+  pass**. The 9 failures are the bash, zsh and fish real-shell tests, the
+  zsh sourcing test, the bash and zsh path-walk tests, and all 3 short-flag
+  tests. The 7 passes are the tests that do not touch the new behaviour
+  (tree walk, 3 print-a-script cases, unknown shell, fish path-walk, fish
+  quoting). The tightened zsh short test was re-checked on its own: it
+  fails under the old generator and passes under the new one. Round-3
+  `completion.ts` restored afterwards and verified by SHA-256.
+- Live interactive bash proof (pty, real TAB, new script): `p2p session
+  roster sid123 --` offers `--add --circle --help --json --private
+  --remove`; `p2p invite alice --` offers all 10 invite flags; `p2p send
+  --to=alice --` offers the send flags (the real `=` split no longer
+  corrupts the path); `p2p circle invite -- --` offers nothing (bell
+  only). All four offered nothing under the old script except the `=` case,
+  which the old script also mishandled through the harness.
+- `npm run typecheck` in `packages/p2p`: clean. `npm run lint`: clean.
+  `npm run build`: clean.
+- Full suite: `npm test` in `packages/p2p`: **759 tests, 746 pass, 9 fail,
+  4 skipped (64 files; 9 failed files, 54 passed, 1 skipped)**. The 9
+  failures: hangs (unreachable-relay message count), interactive (`p2p
+  invite` output), person-token (token replacement), private-relay (invite
+  message), sandbox (backup file mode next to a symlink) — the same test
+  names verified pre-existing on the clean tree in earlier rounds;
+  projects (migration: a default circle no longer shares) and xstate
+  (sender rate limit) — both fail on the clean tree too, checked this
+  round by stashing the change, rebuilding, and running exactly those
+  files (3 failed, 68 passed on the clean tree; xstate also failed a
+  second, different test there, the M1 flood case, which passed with the
+  change — flaky both ways); projects-folders (brace-commas linearity)
+  and redos (long-whitespace linearity) — both passed on the clean tree
+  and both passed on retry with the change (23 passed, 0 failed), so they
+  are timing flakes on this 1.5-CPU VM, not regressions. None of the 9
+  failing files mentions completion. The run log was lost when a `git
+  stash push -u` swept up the untracked log file and the stash was then
+  dropped after restoring only the five patch files; the numbers above
+  were read from the run output before it was lost. The change itself was
+  never at risk: it is fully contained in the saved patch, and the
+  restored tree was verified by SHA-256 and by a fresh `git diff`
+  matching the saved patch byte for byte.
+- Repo-wide gates: `node scripts/check-boundaries.mjs`: boundaries ok.
+  `scripts/check-bundle.sh`: passes (`p2p.mjs matches a fresh build
+  (1930507 bytes)`, `hooks/redact.ts matches core`, `defaults.json is the
+  empty list`).
+- Claude mod integration tests: **22 pass, 0 fail (6 files)** on the
+  rebuilt bundle. `claude plugin test` still not run (no `claude` CLI).
+- Bundle: rebuilt with `npm run bundle`: **1,930,507 bytes** (was
+  1,926,831), SHA-256
+  `58eea891233bde7639369c8dc477856f1a75ac448710d6c8614ed128e2d86159`.
+  Restaged at `builds/peer2peer-15/upload/p2p.mjs` (byte-identical to the
+  clone's bundle). The body line quoting the bundle size now says 1930507.
+- Patch: regenerated with `git diff 843c669` into
+  `builds/peer2peer-15/peer2peer-15.patch`: **5 files, +1665/-12, 1,822
+  lines** (was +1215/-12). Per-file: bundle +388/-12, README +13/-0, test
+  +812/-0, cli.ts +9/-0, completion.ts +455/-0.
+- Patch validation: fresh worktree at base `843c669`
+  (`~/workspace/claude-oss-100/.scratch/peer2peer-15/peer2peer-15-applycheck`,
+  nested inside the clone, via `git worktree`): `git apply --check`
+  passes, patch applies clean, diff stat matches (+1665/-12). Focused
+  suite in that worktree (node_modules/dist symlinked from the main clone):
+  **29 pass, 0 fail**. The patch is self-contained.
+
+### PR body status
+
+The body in "Proposed PR body" above now matches measured reality: the
+focused-suite line (29 pass, 0 fail), the wiring-stash line (9 of 16
+fail), the full-suite numbers (746 pass, 9 fail, 4 skipped, with the
+failure analysis above), and the bundle size (1930507) are all measured
+Dec 8. Body checked: 0 em dashes, and the control is described as a
+wiring-stash check. The DCO box stays unchecked until submit. The body
+still needs a fresh Gemini Neon verification in a new chat before any
 submit, since the patch changed after the Dec 8 FAIL.
