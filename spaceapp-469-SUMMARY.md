@@ -2,26 +2,27 @@
 
 ## Proposed PR title
 
-Add Cursor and GitHub Copilot to the pinned CLI inventory
+Add Cursor, Autohand, GitHub Copilot and Claude Code to the pinned CLI inventory
 
 ## Proposed PR body
 
 Closes #429.
 
-`docs/cli-providers.md` listed the pinned versions for the npm CLIs but left out Cursor and GitHub Copilot, even though `provider install` pins both. This adds both rows to the Pinned inventory table, with the versions taken from `deploy/docker/provider-install.mjs`. Cursor goes in as agent archive `2026.07.23-e383d2b`, pinned by SHA-256 checksum. GitHub Copilot goes in as `@github/copilot@1.0.78`.
+The Pinned inventory table listed only some of the CLIs `provider install` pins. This adds the four missing rows, with versions taken from `deploy/docker/provider-install.mjs`: Cursor as agent archive `2026.07.23-e383d2b`, pinned by SHA-256 checksum; Autohand as `autohand-cli@0.9.3`; GitHub Copilot as `@github/copilot@1.0.78`; Claude Code as `@anthropic-ai/claude-code@2.1.301`.
 
-The sentence about the Cursor archive at the top of the page now points at the table.
+The rows sit in the same order as the `providers` object in `provider-install.mjs`, with OpenCode first as the CLI shipped in the image. The sentence about the Cursor archive at the top of the page now points at the table.
 
-The table now also lists Autohand (`autohand-cli@0.9.3`) and Claude Code (`@anthropic-ai/claude-code@2.1.301`), so it matches every entry in the `providers` object. Autohand is in the installer today even though the maintainer note on the issue says Autohand support will be dropped; the row documents what `provider install` pins now, and removing Autohand from the installer is the maintainer's planned code change. Claude Code keeps its own section below the table too, since it is owner-installed and not part of the published image; the new row points at that section.
+Cursor and Copilot use `provider-dependent` for owner setup. That is the wording the README uses for CLIs with no stated sign-in flow in the repo. Autohand uses the same wording as the fallback the issue allows, since the repo states no sign-in flow for it.
 
-The Autohand row uses `provider-dependent` for owner setup. That is the wording the README uses for these CLIs and the fallback the issue allows when the exact sign-in flow is not stated in the repo.
+Claude Code is owner-installed: its lockfile ships in the image, but the package is downloaded by the owner's `provider install claude` command, not shipped in the image. Its row points at the Owner-installed Claude Code section below the table, and the intro now says so. The maintainer note on the issue says Autohand support will be dropped and they will remove it from the installer themselves; the row documents what `provider install` pins today.
 
 ## Diff summary
 
 - Files changed: 1 (`docs/cli-providers.md`)
-- Lines: 6 insertions, 1 deletion
-- Patch: `~/workspace/claude-oss-100/builds/spaceapp-429/spaceapp-429.patch` (31 lines, `git diff` vs base `6773317`, branch `docs-429-pinned-cli-inventory` in `~/workspace/claude-oss-100/.scratch/spaceapp-469-head`)
-- Change: added Cursor, GitHub Copilot, Autohand and Claude Code rows to the Pinned inventory table; the line 8 sentence about the Cursor archive now reads "pinned by checksum (see the table below)". The Claude Code row points at the existing "Owner-installed Claude Code" section. PR title unchanged.
+- Lines: 8 insertions, 1 deletion
+- Patch: `~/workspace/claude-oss-100/builds/spaceapp-429/spaceapp-429.patch` (33 lines, `git diff` vs base `6773317`, branch `docs-429-pinned-cli-inventory` in `~/workspace/claude-oss-100/.scratch/spaceapp-469-head`)
+- Change: added Cursor, GitHub Copilot, Autohand and Claude Code rows to the Pinned inventory table, in `providers` object order (Cursor, Codex, Gemini, Qwen, Kimi, Grok, Autohand, Copilot, DeepSeek, Claude Code, with OpenCode first); the line 8 sentence about the Cursor archive now reads "pinned by checksum (see the table below)" and a sentence now says Claude Code is owner-installed (lockfile ships in the image, package downloaded by the owner's install command). The Claude Code row points at the existing "Owner-installed Claude Code" section. PR title updated to cover all four rows.
+- DCO: the commit that carries this patch will be made with `git commit -s`, so the sign-off trailer is on the commit, not visible in the raw diff.
 
 ## How the versions were verified (nothing invented)
 
@@ -99,3 +100,59 @@ at PR head `3f321e7`, branch `docs-429-pinned-cli-inventory`):
   the repo reads `docs/cli-providers.md`.
 - PR title unchanged. PR body updated (see above). Nothing pushed to the PR
   branch yet; parent handles submit after Gemini re-verification.
+
+---
+
+## Gemini fix round (Dec 8, 2026) — FAIL chat https://gemini.google.com/app/634e9ebf38b2d69b
+
+Every finding checked against the files at the exact base commit `6773317`
+(fresh worktree `/tmp/spaceapp-base-6773317`) before fixing.
+
+- (a) Title outdated (says only Cursor and Copilot, diff adds four rows).
+  REAL. Retitled: "Add Cursor, Autohand, GitHub Copilot and Claude Code
+  to the pinned CLI inventory".
+- (b) Body contradicts itself ("adds both rows" vs "also lists Autohand
+  and Claude Code"). REAL. Body rewritten from scratch, one consistent
+  account of all four rows (see above).
+- (c) `provider-dependent` explained only for Autohand. REAL. Body now
+  explains it once: Cursor and Copilot use the README wording (README
+  line 137 names both in the Provider-dependent list); Autohand uses the
+  same wording as the fallback the issue allows, since the repo states no
+  sign-in flow for it. Checked: Autohand appears nowhere in README.md or
+  docs/ at base, so the body no longer claims the README covers it.
+- (d) Intro ("Each npm-installed CLI comes from a lockfile shipped in the
+  image") vs Claude Code owner-installed. PARTLY REAL. The lockfile claim
+  is accurate: `deploy/docker/provider-locks/claude.json` ships in the
+  image, and install copies it at install time
+  (`provider-install.mjs:63`). What is not in the image is the package
+  itself. Fixed by adding one sentence to the intro: Claude Code is
+  owner-installed, its lockfile ships in the image, but the package is
+  downloaded by the owner's `provider install claude` command.
+- (e) Claude Code row repeats "owner-installed" three times. REAL.
+  Trimmed: runtime cell is now just "Claude Code"; the setup cell keeps
+  "owner-installed" once plus the section link.
+- (f) New-row ordering unexplained. REAL. Rows reordered to match the
+  `providers` object order exactly: Cursor, Codex, Gemini, Qwen, Kimi,
+  Grok, Autohand, Copilot, DeepSeek, Claude Code, with OpenCode first.
+  Autohand moved from after Cursor to after Grok.
+- (g) Autohand vs maintainer note (dropping Autohand). Kept: the body
+  still discloses it plainly and short.
+- (h) Versions / SHA-256 / "matches every entry" claims. RE-VERIFIED at
+  base `6773317`: `provider-install.mjs` line 7 cursor archive
+  (`2026.07.23-e383d2b`, line 54 URL), line 13 autohand
+  `autohand-cli@0.9.3`, line 14 copilot `@github/copilot@1.0.78`, line 16
+  claude `@anthropic-ai/claude-code@2.1.301`. Providers order (lines
+  6-16): cursor, codex, gemini, qwen, kimi, grok, autohand, copilot,
+  deepseek, claude. OpenCode is not in the `providers` object; it is the
+  CLI shipped in the image, so the table lists it first and then every
+  providers entry in order. Lockfiles exist for all of them in
+  `deploy/docker/provider-locks/` (including `claude.json`).
+- (i) DCO sign-off not visible in a raw diff. Noted in the diff summary
+  above: the commit will carry `git commit -s`. Nothing to change in the
+  patch itself.
+- Patch regenerated vs base `6773317`: 1 file, +8/-1, 33 lines.
+  `git apply --check` clean on a fresh worktree at `6773317`; applied
+  result byte-identical to the worktree file. Table structure re-checked:
+  every row has 4 pipe characters (3 columns).
+- Provider-install test re-run at base with Node 26.13.0:
+  `node --test scripts/tests/provider-install.test.mjs` — 3 pass, 0 fail.
