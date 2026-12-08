@@ -1,0 +1,186 @@
+diff --git a/extensions/system-monitor/CHANGELOG.md b/extensions/system-monitor/CHANGELOG.md
+index 844c4650..104567eb 100644
+--- a/extensions/system-monitor/CHANGELOG.md
++++ b/extensions/system-monitor/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # System Monitor Changelog
+ 
++## [Stop the Power Tab Time on Battery Field Loading Forever] - {PR_MERGE_DATE}
++
++- Fix the Power tab's time-on-battery field loading forever when the pmset log read stalls: the read now fails promptly instead of hanging.
++
+ ## [Fix Unit Rollover] - 2026-11-27
+ 
+ - Show sizes and rates that round up to 1024 in the next unit ("1 MB/s" instead of "1024 KB/s")
+diff --git a/extensions/system-monitor/src/__tests__/exec-tail.test.ts b/extensions/system-monitor/src/__tests__/exec-tail.test.ts
+new file mode 100644
+index 00000000..976f2c89
+--- /dev/null
++++ b/extensions/system-monitor/src/__tests__/exec-tail.test.ts
+@@ -0,0 +1,63 @@
++import { readFileSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++import { describe, expect, it } from "vitest";
++
++import { execTail } from "../lib/exec";
++
++const node = process.execPath;
++
++describe("execTail", () => {
++  it("rejects promptly when a child ignores SIGTERM", async () => {
++    const start = Date.now();
++    await expect(
++      execTail(node, ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000);"], 500, 1000),
++    ).rejects.toThrow(/timed out after 1000ms/);
++    expect(Date.now() - start).toBeLessThan(5000);
++  }, 10000);
++
++  it("rejects promptly when a grandchild holds stdout open", async () => {
++    const start = Date.now();
++    // The grandchild writes its PID to a temp file so this test can stop it
++    // in `finally`: without this, `sleep 30` keeps running for ~24s after
++    // the assertion finishes.
++    const pidFile = join(tmpdir(), `exec-tail-grandchild-${process.pid}.pid`);
++    process.env.EXEC_TAIL_GRANDCHILD_PID_FILE = pidFile;
++    try {
++      await expect(
++        execTail(
++          node,
++          [
++            "-e",
++            "const { spawn } = require('child_process'); const fs = require('fs'); " +
++              "const g = spawn('sleep', ['30'], { stdio: 'inherit' }); " +
++              "fs.writeFileSync(process.env.EXEC_TAIL_GRANDCHILD_PID_FILE, String(g.pid));",
++          ],
++          500,
++          1000,
++        ),
++      ).rejects.toThrow(/timed out after 1000ms/);
++      // Settles at the timeout, not after a grace period.
++      expect(Date.now() - start).toBeLessThan(5000);
++    } finally {
++      delete process.env.EXEC_TAIL_GRANDCHILD_PID_FILE;
++      try {
++        const pid = Number(readFileSync(pidFile, "utf8"));
++        if (pid) process.kill(pid, "SIGKILL");
++      } catch {
++        // Grandchild already gone, or its PID was never written.
++      }
++      rmSync(pidFile, { force: true });
++    }
++  }, 10000);
++
++  it("still resolves with tailed stdout for a well-behaved command", async () => {
++    const output = await execTail(node, ["-e", "console.log('one'); console.log('two'); console.log('three');"], 2);
++    expect(output).toBe("two\nthree");
++  });
++
++  it("still rejects when a command exits non-zero", async () => {
++    await expect(execTail(node, ["-e", "process.exit(3);"])).rejects.toThrow("exited with code 3");
++  });
++});
+diff --git a/extensions/system-monitor/src/lib/exec.ts b/extensions/system-monitor/src/lib/exec.ts
+index d90c8103..a191c029 100644
+--- a/extensions/system-monitor/src/lib/exec.ts
++++ b/extensions/system-monitor/src/lib/exec.ts
+@@ -14,12 +14,56 @@ export const execf = async (file: string, args: string[] = [], maxBuffer?: numbe
+   return String(stdout).trim();
+ };
+ 
+-/** Stream stdout and keep only the last N lines to avoid buffer overflows. */
+-export const execTail = async (file: string, args: string[] = [], tailLines = 500): Promise<string> => {
++/** Stream stdout and keep only the last N lines to avoid buffer overflows.
++ *  Always settles: a single timer kills the child, closes stdout and
++ *  rejects if the child still has not closed by the timeout (for example
++ *  when a grandchild keeps stdout open). */
++export const execTail = async (
++  file: string,
++  args: string[] = [],
++  tailLines = 500,
++  timeoutMs = COMMAND_TIMEOUT_MS,
++): Promise<string> => {
+   return new Promise((resolve, reject) => {
+-    const proc = spawn(file, args, { stdio: ["ignore", "pipe", "ignore"], timeout: COMMAND_TIMEOUT_MS });
++    const proc = spawn(file, args, { stdio: ["ignore", "pipe", "ignore"] });
+     const lines: string[] = [];
+     let buffer = "";
++    let settled = false;
++    let timedOut = false;
++
++    const timeoutErrorMessage = `${file} timed out after ${timeoutMs}ms`;
++
++    // The one timer that guarantees the promise settles: kill the child
++    // with SIGKILL (which cannot be ignored), close stdout so `close`
++    // is not held open by a grandchild, and reject.
++    const settleTimer = setTimeout(() => {
++      timedOut = true;
++      try {
++        proc.kill("SIGKILL");
++      } catch {
++        // Ignore kill errors
++      }
++      try {
++        proc.stdout.destroy();
++      } catch {
++        // Ignore destroy errors
++      }
++      settleReject(new Error(timeoutErrorMessage));
++    }, timeoutMs);
++
++    const settleResolve = (value: string) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(settleTimer);
++      resolve(value);
++    };
++
++    const settleReject = (error: Error) => {
++      if (settled) return;
++      settled = true;
++      clearTimeout(settleTimer);
++      reject(error);
++    };
+ 
+     proc.stdout.on("data", (chunk: Buffer) => {
+       buffer += chunk.toString();
+@@ -34,9 +78,11 @@ export const execTail = async (file: string, args: string[] = [], tailLines = 50
+       }
+     });
+ 
+-    proc.on("error", reject);
++    proc.on("error", (error) => {
++      settleReject(error);
++    });
+ 
+-    proc.on("close", (code) => {
++    proc.on("close", (code, signal) => {
+       if (buffer.length > 0) {
+         lines.push(buffer);
+         if (lines.length > tailLines) {
+@@ -44,12 +90,22 @@ export const execTail = async (file: string, args: string[] = [], tailLines = 50
+         }
+       }
+ 
++      if (timedOut) {
++        settleReject(new Error(timeoutErrorMessage));
++        return;
++      }
++
++      if (code === null) {
++        settleReject(new Error(`${file} terminated by signal ${signal}`));
++        return;
++      }
++
+       if (code !== 0) {
+-        reject(new Error(`${file} exited with code ${code}`));
++        settleReject(new Error(`${file} exited with code ${code}`));
+         return;
+       }
+ 
+-      resolve(lines.join("\n").trim());
++      settleResolve(lines.join("\n").trim());
+     });
+   });
+ };
