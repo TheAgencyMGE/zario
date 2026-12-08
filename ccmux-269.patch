@@ -24,10 +24,44 @@ index 7a9c362..ed85001 100644
    "prompt",
    "cwd",
 diff --git a/src/tui/components/SessionItem.test.tsx b/src/tui/components/SessionItem.test.tsx
-index 7028b6b..4c35761 100644
+index 7028b6b..28b5354 100644
 --- a/src/tui/components/SessionItem.test.tsx
 +++ b/src/tui/components/SessionItem.test.tsx
-@@ -1031,7 +1031,7 @@ describe("SessionItem prompt mode (inline)", () => {
+@@ -600,6 +600,33 @@ describe("SessionItem sidebar mode", () => {
+     expect(frame).not.toContain("dev:1.0");
+   });
+ 
++  it("renders the tmux window index in its own column in sidebar mode", async () => {
++    const frame = await renderItem(
++      {
++        session: mockEnrichedSession({ tmuxTarget: "dev:12.0" }),
++        index: 0,
++        sidebar: true,
++      },
++      30,
++    );
++    const lines = frame.split("\n");
++    // Row 1 is `index, window, status, project`: quick-jump 1, then 12.
++    expect(lines[0]).toMatch(/1\s+12\s/);
++  });
++
++  it("renders no window column when the session has no tmux target", async () => {
++    const frame = await renderItem(
++      {
++        session: mockEnrichedSession({ tmuxTarget: null }),
++        index: 0,
++        sidebar: true,
++      },
++      30,
++    );
++    const lines = frame.split("\n");
++    expect(lines[0]).not.toMatch(/1\s+12\s/);
++  });
++
+   it("renders the short PR label on row 1 in sidebar mode", async () => {
+     const frame = await renderItem(
+       {
+@@ -1031,7 +1058,7 @@ describe("SessionItem prompt mode (inline)", () => {
    it("keeps the prompt on its own row in the sidebar (no room to inline)", async () => {
      const frame = await renderItem(
        {
@@ -36,7 +70,7 @@ index 7028b6b..4c35761 100644
          sidebar: true,
          promptDisplay: "inline",
        },
-@@ -1039,8 +1039,8 @@ describe("SessionItem prompt mode (inline)", () => {
+@@ -1039,8 +1066,8 @@ describe("SessionItem prompt mode (inline)", () => {
      );
      const lines = frame.split("\n");
      // The 30-col rail can't fit an inline prompt, so inline falls back to row 2.
@@ -84,6 +118,57 @@ index efeb687..812c139 100644
        return hasFieldData(session, field);
      default:
        return true;
+diff --git a/src/tui/components/SessionList.tsx b/src/tui/components/SessionList.tsx
+index 075736c..b5a0d5d 100644
+--- a/src/tui/components/SessionList.tsx
++++ b/src/tui/components/SessionList.tsx
+@@ -37,6 +37,8 @@ import {
+   TOOL_LABEL,
+   prColumnWidth,
+   sizePrColumn,
++  windowColumnWidth,
++  sizeWindowColumn,
+   hasHeaderLabels,
+   rowHasContent,
+   normalizePrompt,
+@@ -262,9 +264,34 @@ export const SessionList: Component<SessionListProps> = (props) => {
+     );
+   });
+ 
+-  const layout = createMemo(() =>
+-    props.sidebar ? displayed() : sizePrColumn(displayed(), prWidth()),
+-  );
++  /**
++   * One width for the list's window column (see `sizeWindowColumn`): 2
++   * columns while every index is below 100, 3 once a 3-digit index shows
++   * up. Unlike the `pr` width above, the sidebar needs it too, because
++   * the window column is a sidebar default.
++   */
++  const windowWidth = createMemo(() => {
++    const layout = displayed();
++    const rows = [
++      ...layout.row1.left,
++      ...layout.row1.right,
++      ...layout.row2.left,
++      ...layout.row2.right,
++    ];
++    if (!rows.some((e) => e.field === "window")) return 0;
++    return windowColumnWidth(
++      props.items.flatMap((item) =>
++        item.type === "session" ? [enriched(item)] : [],
++      ),
++    );
++  });
++
++  const layout = createMemo(() => {
++    const sized = props.sidebar
++      ? displayed()
++      : sizePrColumn(displayed(), prWidth());
++    return sizeWindowColumn(sized, windowWidth());
++  });
+ 
+   /**
+    * The layout for a row whose block is drawn and whose agent DID write a
 diff --git a/src/tui/components/rows-redesign.test.tsx b/src/tui/components/rows-redesign.test.tsx
 index 1c3bcba..37b2edc 100644
 --- a/src/tui/components/rows-redesign.test.tsx
@@ -104,10 +189,19 @@ index 1c3bcba..37b2edc 100644
          if (width > 30) {
            expect(frame).toContain("Repair rendering");
 diff --git a/src/tui/components/session-columns.test.ts b/src/tui/components/session-columns.test.ts
-index fd5b230..df2f869 100644
+index fd5b230..55f546f 100644
 --- a/src/tui/components/session-columns.test.ts
 +++ b/src/tui/components/session-columns.test.ts
-@@ -298,6 +298,7 @@ describe("resolveSidebarColumns", () => {
+@@ -21,6 +21,8 @@ import {
+   hasHeaderLabels,
+   prColumnWidth,
+   sizePrColumn,
++  windowColumnWidth,
++  sizeWindowColumn,
+   PR_COLUMN_MAX,
+   labelsToolCell,
+   showColumnHeader,
+@@ -298,6 +300,7 @@ describe("resolveSidebarColumns", () => {
      const cols = resolveSidebarColumns(40);
      expect(cols.row1.left.map((e) => e.field)).toEqual([
        "index",
@@ -115,7 +209,7 @@ index fd5b230..df2f869 100644
        "status",
        "project",
      ]);
-@@ -370,6 +371,16 @@ describe("hasFieldData", () => {
+@@ -370,6 +373,16 @@ describe("hasFieldData", () => {
      ).toBe(true);
    });
  
@@ -132,7 +226,7 @@ index fd5b230..df2f869 100644
    it("returns true for pr only when backgroundChildren has entries", () => {
      expect(hasFieldData(mockEnrichedSession(), "pr")).toBe(false);
      expect(
-@@ -971,6 +982,7 @@ describe("SIDEBAR_DEFAULT_COLUMNS", () => {
+@@ -971,6 +984,7 @@ describe("SIDEBAR_DEFAULT_COLUMNS", () => {
    it("has status/project on row1 left and pr/agent shorts on right", () => {
      expect(SIDEBAR_DEFAULT_COLUMNS.row1?.left).toEqual([
        "index",
@@ -140,8 +234,53 @@ index fd5b230..df2f869 100644
        "status",
        "project",
      ]);
+@@ -2240,3 +2254,44 @@ describe("sizePrColumn", () => {
+     expect(sizePrColumn(resolved, 4)).toBe(resolved);
+   });
+ });
++
++describe("windowColumnWidth", () => {
++  const withTarget = (tmuxTarget: string | null) =>
++    mockEnrichedSession({ tmuxTarget });
++
++  it("stays at 2 columns while every index is below 100", () => {
++    expect(windowColumnWidth([])).toBe(2);
++    expect(
++      windowColumnWidth([withTarget("dev:0.0"), withTarget("dev:99.0")]),
++    ).toBe(2);
++    expect(windowColumnWidth([withTarget(null)])).toBe(2);
++  });
++
++  it("widens to 3 columns for a 3-digit index", () => {
++    expect(
++      windowColumnWidth([withTarget("dev:2.0"), withTarget("dev:100.0")]),
++    ).toBe(3);
++  });
++
++  it("caps at 3 columns even past window 999", () => {
++    expect(windowColumnWidth([withTarget("dev:1234.0")])).toBe(3);
++  });
++});
++
++describe("sizeWindowColumn", () => {
++  it("pins the window entry width wherever the field is placed", () => {
++    const cols = resolveSidebarColumns(40);
++    const sized = sizeWindowColumn(cols, 3);
++    expect(sized.row1.left[1]).toEqual({
++      field: "window",
++      width: 3,
++    });
++    expect(entryRightWidth(sized.row1.left[1]!)).toBe(3);
++    expect(sized.row1.left[0]).toEqual({ field: "index" });
++  });
++
++  it("leaves a layout with no window entry alone", () => {
++    const cols = resolveColumns(160);
++    expect(sizeWindowColumn(cols, 3)).toBe(cols);
++  });
++});
 diff --git a/src/tui/components/session-columns.ts b/src/tui/components/session-columns.ts
-index 691906b..9b71312 100644
+index 691906b..de32286 100644
 --- a/src/tui/components/session-columns.ts
 +++ b/src/tui/components/session-columns.ts
 @@ -1,4 +1,4 @@
@@ -159,7 +298,49 @@ index 691906b..9b71312 100644
      right: ["pr:short", "agent:short"],
    },
    row2: {
-@@ -591,6 +591,8 @@ export function hasFieldData(
+@@ -400,6 +400,41 @@ export function prColumnWidth(
+   return Math.min(PR_COLUMN_MAX, widest);
+ }
+ 
++/**
++ * The width a window column needs to fit every one of `sessions`' window
++ * indices: 2 columns up to window 99, 3 up to 999. A fixed 2 would clip a
++ * 3-digit index to its first two digits, so window 100 would read as 10.
++ */
++export function windowColumnWidth(sessions: EnrichedSession[]): number {
++  let widest = 2;
++  for (const session of sessions) {
++    const index = tmuxWindowIndex(session);
++    if (index !== null) widest = Math.max(widest, String(index).length);
++  }
++  return Math.min(3, widest);
++}
++
++/**
++ * Pin the window column to one width for the whole list (see
++ * {@link windowColumnWidth}), wherever the field is placed: the sidebar
++ * defaults put it on row 1 left, but `sidebar.columns` can move it.
++ */
++export function sizeWindowColumn(
++  cols: ResolvedColumns,
++  width: number,
++): ResolvedColumns {
++  if (width <= 0) return cols;
++  const hasWindow = (row: ResolvedRow): boolean =>
++    [...row.left, ...row.right].some((e) => e.field === "window");
++  if (!hasWindow(cols.row1) && !hasWindow(cols.row2)) return cols;
++  const size = (row: ResolvedRow): ResolvedRow => ({
++    ...row,
++    left: row.left.map((e) => (e.field === "window" ? { ...e, width } : e)),
++    right: row.right.map((e) => (e.field === "window" ? { ...e, width } : e)),
++  });
++  return { ...cols, row1: size(cols.row1), row2: size(cols.row2) };
++}
++
+ /**
+  * Apply the runtime prompt mode (cycled by the `p` key) to a resolved layout:
+  * - `off`: strip the prompt and drop row 2.
+@@ -591,6 +626,8 @@ export function hasFieldData(
        return !!session.version;
      case "pane":
        return !!session.tmuxTarget;
@@ -168,7 +349,7 @@ index 691906b..9b71312 100644
      case "time":
        return !!(session.lastUserInputAt ?? session.lastActivityAt);
      case "prompt":
-@@ -1108,6 +1110,8 @@ export function entryRightWidth(
+@@ -1108,6 +1145,8 @@ export function entryRightWidth(
        return 10;
      case "pane":
        return 12;
@@ -177,7 +358,7 @@ index 691906b..9b71312 100644
      case "time":
        return 4;
      case "index":
-@@ -1131,6 +1135,7 @@ export const COLUMN_LABELS: Record<ColumnField, string> = {
+@@ -1131,6 +1170,7 @@ export const COLUMN_LABELS: Record<ColumnField, string> = {
    agent: "agent",
    version: "version",
    pane: "pane",
@@ -186,7 +367,7 @@ index 691906b..9b71312 100644
    prompt: "prompt",
    cwd: "cwd",
 diff --git a/src/tui/utils/grouping.test.ts b/src/tui/utils/grouping.test.ts
-index 9f2b6f4..5a6dc95 100644
+index 9f2b6f4..b74d24d 100644
 --- a/src/tui/utils/grouping.test.ts
 +++ b/src/tui/utils/grouping.test.ts
 @@ -10,6 +10,7 @@ import {
@@ -197,7 +378,7 @@ index 9f2b6f4..5a6dc95 100644
    normalizeGroupAliases,
    normalizeGroupLayouts,
    resolveGroupName,
-@@ -1418,3 +1419,114 @@ describe("normalizeGroupLayouts", () => {
+@@ -1418,3 +1419,196 @@ describe("normalizeGroupLayouts", () => {
      expect(normalizeGroupLayouts([])).toEqual({});
    });
  });
@@ -214,6 +395,20 @@ index 9f2b6f4..5a6dc95 100644
 +    expect(tmuxWindowIndex(mockSession({ tmuxTarget: null }))).toBeNull();
 +    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev" }))).toBeNull();
 +    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:2" }))).toBeNull();
++  });
++
++  it("returns window 0 for the first window", () => {
++    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:0.0" }))).toBe(0);
++  });
++
++  it("rejects malformed window parts instead of coercing them", () => {
++    // Number("") is 0, Number("0x1") is 1, Number("1e2") is 100: a bare
++    // Number check would accept all of these as real windows.
++    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:.0" }))).toBeNull();
++    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:0x1.0" }))).toBeNull();
++    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:1e2.0" }))).toBeNull();
++    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:-1.0" }))).toBeNull();
++    expect(tmuxWindowIndex(mockSession({ tmuxTarget: "dev:abc.0" }))).toBeNull();
 +  });
 +});
 +
@@ -260,7 +455,30 @@ index 9f2b6f4..5a6dc95 100644
 +    }
 +  });
 +
-+  it("orders the band numerically before waiting time", () => {
++  it("orders the band by waiting time, longest waiting first", () => {
++    const sessions = [
++      toFiltered(
++        mockSession({
++          id: "w2",
++          tmuxTarget: "dev:2.0",
++          status: "waiting",
++          statusChangedAt: "2024-01-15T13:00:00Z",
++        }),
++      ),
++      toFiltered(
++        mockSession({
++          id: "w10",
++          tmuxTarget: "dev:10.0",
++          status: "waiting",
++          statusChangedAt: "2024-01-15T12:00:00Z",
++        }),
++      ),
++    ];
++    const items = buildFlatItems(sessions, "session", new Set(), false);
++    expect(items.map(label)).toEqual(["# needs attention", "w10", "w2"]);
++  });
++
++  it("breaks band waiting-time ties by window index", () => {
 +    const sessions = [
 +      toFiltered(
 +        mockSession({
@@ -275,7 +493,7 @@ index 9f2b6f4..5a6dc95 100644
 +          id: "w2",
 +          tmuxTarget: "dev:2.0",
 +          status: "waiting",
-+          statusChangedAt: "2024-01-15T13:00:00Z",
++          statusChangedAt: "2024-01-15T12:00:00Z",
 +        }),
 +      ),
 +    ];
@@ -283,17 +501,62 @@ index 9f2b6f4..5a6dc95 100644
 +    expect(items.map(label)).toEqual(["# needs attention", "w2", "w10"]);
 +  });
 +
-+  it("keeps rows with no window index last in prior order", () => {
++  it("keeps prior order under project grouping", () => {
 +    const sessions = [
 +      toFiltered(mockSession({ id: "a", tmuxTarget: "dev:10.0" })),
 +      toFiltered(mockSession({ id: "b", tmuxTarget: null })),
 +      toFiltered(mockSession({ id: "c", tmuxTarget: "dev:2.0" })),
 +    ];
 +    const items = buildFlatItems(sessions, "project", new Set(), false);
-+    expect(items.map(label)).toEqual(["# my-project", "c", "a", "b"]);
++    expect(items.map(label)).toEqual(["# my-project", "a", "b", "c"]);
 +  });
 +
-+  it("keeps search group ranking by relevance with numeric rows inside", () => {
++  it("keeps rows with no window index last in the band, in prior order", () => {
++    const sessions = [
++      toFiltered(
++        mockSession({
++          id: "b",
++          tmuxTarget: null,
++          status: "waiting",
++          statusChangedAt: "2024-01-15T12:00:00Z",
++        }),
++      ),
++      toFiltered(
++        mockSession({
++          id: "w2",
++          tmuxTarget: "dev:2.0",
++          status: "waiting",
++          statusChangedAt: "2024-01-15T12:00:00Z",
++        }),
++      ),
++      toFiltered(
++        mockSession({
++          id: "d",
++          tmuxTarget: null,
++          status: "waiting",
++          statusChangedAt: "2024-01-15T12:00:00Z",
++        }),
++      ),
++    ];
++    const items = buildFlatItems(sessions, "session", new Set(), false);
++    const band = items[0];
++    expect(band.type).toBe("header");
++    if (band.type === "header") {
++      expect(band.members.map((m) => m.session.id)).toEqual(["w2", "b", "d"]);
++    }
++  });
++
++  it("keeps same-window panes in prior order", () => {
++    const sessions = [
++      toFiltered(mockSession({ id: "p1", tmuxTarget: "dev:2.1" })),
++      toFiltered(mockSession({ id: "p0", tmuxTarget: "dev:2.0" })),
++      toFiltered(mockSession({ id: "p2", tmuxTarget: "dev:2.2" })),
++    ];
++    const items = buildFlatItems(sessions, "session", new Set(), false);
++    expect(items.map(label)).toEqual(["# dev", "p1", "p0", "p2"]);
++  });
++
++  it("keeps search relevance order inside groups", () => {
 +    const sessions = [
 +      {
 +        ...toFiltered(mockSession({ id: "w10", tmuxTarget: "zzz:10.0" })),
@@ -309,14 +572,14 @@ index 9f2b6f4..5a6dc95 100644
 +      },
 +    ];
 +    const items = buildFlatItems(sessions, "session", new Set(), true);
-+    expect(items.map(label)).toEqual(["# zzz", "w2", "w10", "# aaa", "a1"]);
++    expect(items.map(label)).toEqual(["# zzz", "w10", "w2", "# aaa", "a1"]);
 +  });
 +});
 diff --git a/src/tui/utils/grouping.ts b/src/tui/utils/grouping.ts
-index afdbb4a..59c10ce 100644
+index afdbb4a..c7faf61 100644
 --- a/src/tui/utils/grouping.ts
 +++ b/src/tui/utils/grouping.ts
-@@ -276,6 +276,32 @@ function panelessGroupKey(session: EnrichedSession): string | null {
+@@ -276,6 +276,36 @@ function panelessGroupKey(session: EnrichedSession): string | null {
    return null;
  }
  
@@ -330,8 +593,12 @@ index afdbb4a..59c10ce 100644
 +  const colonIdx = target.indexOf(":");
 +  const dotIdx = target.indexOf(".", colonIdx + 1);
 +  if (colonIdx <= 0 || dotIdx === -1) return null;
-+  const parsed = Number(target.slice(colonIdx + 1, dotIdx));
-+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
++  const raw = target.slice(colonIdx + 1, dotIdx);
++  // Only plain decimal digits: Number("") is 0, and Number("0x1") and
++  // Number("1e2") parse, so a bare Number check would accept malformed
++  // targets like "dev:.0" as window 0.
++  if (!/^\d+$/.test(raw)) return null;
++  return Number(raw);
 +}
 +
 +/** Compare two sessions by window index: indexed rows first in numeric
@@ -349,24 +616,51 @@ index afdbb4a..59c10ce 100644
  /**
   * The key a session derives for `groupBy` before any rename: its project,
   * directory, tmux session or window. Deliberately not exported: every
-@@ -427,7 +453,7 @@ export function groupSessions(
+@@ -411,6 +441,7 @@ export function groupSessions(
+   filtered: FilteredSession[],
+   groupBy: GroupBy,
+   aliases: GroupAliases,
++  preserveOrder = false,
+ ): AliasedGroupEntry[] {
+   const map = groupBy === "none" ? undefined : aliases[groupBy];
+   const groups = new Map<
+@@ -427,7 +458,14 @@ export function groupSessions(
    }
    return [...groups.entries()].map(([key, { members, raw }]) => ({
      key,
 -    members,
-+    members: [...members].sort(compareWindowIndex),
++    // Numeric window order applies inside tmux session groups only: under
++    // project or directory grouping the same windows belong to different
++    // sessions, so sorting them would scramble the list. While searching,
++    // members keep their relevance order instead of being re-sorted.
++    members:
++      groupBy === "session" && !preserveOrder
++        ? [...members].sort(compareWindowIndex)
++        : members,
      rawKeys: [...raw].sort((a, b) => a.localeCompare(b)),
    }));
  }
-@@ -524,7 +550,10 @@ export function buildFlatItems(
+@@ -524,7 +562,13 @@ export function buildFlatItems(
      attentionBand && fs.session.status === "waiting";
    const waiting = filtered
      .filter(inBand)
 -    .sort((a, b) => waitingStartedAt(a) - waitingStartedAt(b));
++    // Waiting time first: the band is first-in-first-out by how long a
++    // session has waited. The window index only breaks ties, so a session
++    // waiting 2 seconds never jumps ahead of one waiting 30 minutes.
 +    .sort(
 +      (a, b) =>
-+        compareWindowIndex(a, b) || waitingStartedAt(a) - waitingStartedAt(b),
++        waitingStartedAt(a) - waitingStartedAt(b) || compareWindowIndex(a, b),
 +    );
    const rest = filtered.filter((fs) => !inBand(fs));
    const items: FlatItem[] = [];
    const hidden = attentionBand ? hiddenWaiting : 0;
+@@ -568,7 +612,7 @@ export function buildFlatItems(
+     ];
+   }
+   const sorted = sortGroups(
+-    groupSessions(rest, groupBy, aliases),
++    groupSessions(rest, groupBy, aliases, isSearching),
+     pinnedGroups,
+     isSearching,
+   );
