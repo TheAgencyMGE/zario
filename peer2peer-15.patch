@@ -1,8 +1,8 @@
 diff --git a/mods/claude/peer2peer/bin/p2p.mjs b/mods/claude/peer2peer/bin/p2p.mjs
-index e9131a2..403231d 100755
+index e9131a2..04752b2 100755
 --- a/mods/claude/peer2peer/bin/p2p.mjs
 +++ b/mods/claude/peer2peer/bin/p2p.mjs
-@@ -44334,6 +44334,305 @@ async function tuiCommand(d, o) {
+@@ -44334,6 +44334,366 @@ async function tuiCommand(d, o) {
    return 0;
  }
  
@@ -24,21 +24,34 @@ index e9131a2..403231d 100755
 +    const flags = [];
 +    const valueFlags = [];
 +    const optionalFlags = [];
++    const shortFlags = [];
++    const shortValueFlags = [];
++    const shortOptionalFlags = [];
 +    for (const o of cmd.options) {
 +      if (o.hidden) continue;
++      if (o.short) {
++        if (o.required) shortValueFlags.push([o.short, cleanDesc(o.description)]);
++        else if (o.optional) shortOptionalFlags.push([o.short, cleanDesc(o.description)]);
++        else shortFlags.push([o.short, cleanDesc(o.description)]);
++      }
 +      if (!o.long) continue;
 +      if (o.required) valueFlags.push([o.long, cleanDesc(o.description)]);
 +      else if (o.optional) optionalFlags.push([o.long, cleanDesc(o.description)]);
 +      else flags.push([o.long, cleanDesc(o.description)]);
 +    }
 +    flags.push(["--help", "Show help"]);
++    shortFlags.push(["-h", "Show help"]);
 +    const byName = (a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
++    const dedupSort = (xs) => [...new Map(xs).entries()].map(([name2, desc]) => [name2, desc]).sort(byName);
 +    nodes.push({
 +      path: path2,
 +      subs,
-+      flags: [...new Map(flags).entries()].map(([name2, desc]) => [name2, desc]).sort(byName),
-+      valueFlags: [...new Map(valueFlags).entries()].map(([name2, desc]) => [name2, desc]).sort(byName),
-+      optionalFlags: [...new Map(optionalFlags).entries()].map(([name2, desc]) => [name2, desc]).sort(byName),
++      flags: dedupSort(flags),
++      valueFlags: dedupSort(valueFlags),
++      optionalFlags: dedupSort(optionalFlags),
++      shortFlags: dedupSort(shortFlags),
++      shortValueFlags: dedupSort(shortValueFlags),
++      shortOptionalFlags: dedupSort(shortOptionalFlags),
 +      values: path2.join(" ") === "completion" ? [...SHELLS] : []
 +    });
 +  };
@@ -62,17 +75,20 @@ index e9131a2..403231d 100755
 +  lines.push(")");
 +  lines.push("declare -gA _p2p_flags=(");
 +  for (const n of nodes) {
-+    if (n.flags.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(n.flags.map(([name2]) => name2).join(" "))}`);
++    const names = [...n.flags, ...n.shortFlags].map(([name2]) => name2).sort();
++    if (names.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(names.join(" "))}`);
 +  }
 +  lines.push(")");
 +  lines.push("declare -gA _p2p_value_flags=(");
 +  for (const n of nodes) {
-+    if (n.valueFlags.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(n.valueFlags.map(([name2]) => name2).join(" "))}`);
++    const names = [...n.valueFlags, ...n.shortValueFlags].map(([name2]) => name2).sort();
++    if (names.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(names.join(" "))}`);
 +  }
 +  lines.push(")");
 +  lines.push("declare -gA _p2p_optional_flags=(");
 +  for (const n of nodes) {
-+    if (n.optionalFlags.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(n.optionalFlags.map(([name2]) => name2).join(" "))}`);
++    const names = [...n.optionalFlags, ...n.shortOptionalFlags].map(([name2]) => name2).sort();
++    if (names.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(names.join(" "))}`);
 +  }
 +  lines.push(")");
 +  lines.push("declare -gA _p2p_values=(");
@@ -82,7 +98,8 @@ index e9131a2..403231d 100755
 +  lines.push(
 +    ")",
 +    "_p2p() {",
-+    "  local cur prev key i w nxt",
++    "  local cur prev key i w nxt noflags",
++    "  noflags=0",
 +    "  # The caller's IFS is not trusted: path joining and COMPREPLY word",
 +    "  # splitting both need the default separators.",
 +    "  local IFS=$' \\t\\n'",
@@ -95,10 +112,19 @@ index e9131a2..403231d 100755
 +    "  i=0",
 +    "  while ((i < ${#words[@]})); do",
 +    '    w="${words[i]}"',
-+    '    if [[ "$w" == -* ]]; then',
++    '    if [[ "$w" == "--" ]]; then',
++    "      # End of options: everything after is a positional, never a flag,",
++    "      # and no flags are offered past it.",
++    "      noflags=1",
++    '    elif [[ "$w" == -* ]]; then',
 +    "      # A value written as --flag=value is already given, so it does not",
-+    "      # swallow the next word.",
-+    '      if [[ "$w" != *=* && " ${_p2p_value_flags[${path[*]:-__root__}]:-} " == *" $w "* ]]; then i=$((i + 1)); fi',
++    '      # swallow the next word. Real Bash also splits --flag=value at "="',
++    '      # (COMP_WORDBREAKS), so the next word may be a bare "=" with the',
++    "      # value as the word after that: skip both.",
++    '      if [[ "$w" != *=* && " ${_p2p_value_flags[${path[*]:-__root__}]:-} " == *" $w "* && "${words[i + 1]:-}" != "--" ]]; then',
++    "        i=$((i + 1))",
++    '        if [[ "${words[i]:-}" == "=" ]]; then i=$((i + 1)); fi',
++    "      fi",
 +    "      # An optional value may be omitted: skip the next word only when it",
 +    "      # is a plain word, not a flag and not a subcommand of the current path.",
 +    '      if [[ "$w" != *=* && " ${_p2p_optional_flags[${path[*]:-__root__}]:-} " == *" $w "* ]]; then',
@@ -106,14 +132,22 @@ index e9131a2..403231d 100755
 +    '        if [[ -n "$nxt" && "$nxt" != -* && " ${_p2p_subs[${path[*]:-__root__}]:-} " != *" $nxt "* ]]; then i=$((i + 1)); fi',
 +    "      fi",
 +    "    else",
-+    '      path+=("$w")',
++    "      # Only a subcommand extends the path: a positional argument (a",
++    "      # session id, a user, a label) must not poison the flag lookup.",
++    '      if [[ " ${_p2p_subs[${path[*]:-__root__}]:-} " == *" $w "* ]]; then path+=("$w"); fi',
 +    "    fi",
 +    "    i=$((i + 1))",
 +    "  done",
 +    '  key="${path[*]:-__root__}"',
-+    "  # Completing the value of a flag: nothing to offer.",
-+    '  if [[ " ${_p2p_value_flags[$key]:-} " == *" $prev "* ]]; then return 0; fi',
-+    '  COMPREPLY=($(compgen -W "${_p2p_subs[$key]:-} ${_p2p_flags[$key]:-} ${_p2p_value_flags[$key]:-} ${_p2p_optional_flags[$key]:-} ${_p2p_values[$key]:-}" -- "$cur"))',
++    "  # Completing the value of a flag: nothing to offer. Real Bash splits",
++    '  # --flag=value at "=", so the word before the cursor may be "=" or',
++    '  # "=value" while a flag value is being typed.',
++    '  if (( ! noflags )) && [[ " ${_p2p_value_flags[$key]:-} " == *" $prev "* || "$prev" == =* ]]; then return 0; fi',
++    "  if (( noflags )); then",
++    '    COMPREPLY=($(compgen -W "${_p2p_subs[$key]:-} ${_p2p_values[$key]:-}" -- "$cur"))',
++    "  else",
++    '    COMPREPLY=($(compgen -W "${_p2p_subs[$key]:-} ${_p2p_flags[$key]:-} ${_p2p_value_flags[$key]:-} ${_p2p_optional_flags[$key]:-} ${_p2p_values[$key]:-}" -- "$cur"))',
++    "  fi",
 +    "}",
 +    "complete -F _p2p p2p"
 +  );
@@ -126,7 +160,7 @@ index e9131a2..403231d 100755
 +    "# zsh completion for p2p. Generated by `p2p completion zsh`.",
 +    "# Install: mkdir -p ~/.zsh/completions && p2p completion zsh > ~/.zsh/completions/_p2p (and add that directory to fpath)",
 +    "_p2p() {",
-+    "  local cur prev key i w nxt",
++    "  local cur prev key i w nxt noflags",
 +    "  local -a path subnames",
 +    "  typeset -A _p2p_subs _p2p_flags _p2p_value_flags _p2p_optional_flags _p2p_values",
 +    "  _p2p_subs=("
@@ -139,17 +173,20 @@ index e9131a2..403231d 100755
 +  lines.push("  )");
 +  lines.push("  _p2p_flags=(");
 +  for (const n of nodes) {
-+    if (n.flags.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(n.flags.map(([name2]) => name2).join(" "))}`);
++    const names = [...n.flags, ...n.shortFlags].map(([name2]) => name2).sort();
++    if (names.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(names.join(" "))}`);
 +  }
 +  lines.push("  )");
 +  lines.push("  _p2p_value_flags=(");
 +  for (const n of nodes) {
-+    if (n.valueFlags.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(n.valueFlags.map(([name2]) => name2).join(" "))}`);
++    const names = [...n.valueFlags, ...n.shortValueFlags].map(([name2]) => name2).sort();
++    if (names.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(names.join(" "))}`);
 +  }
 +  lines.push("  )");
 +  lines.push("  _p2p_optional_flags=(");
 +  for (const n of nodes) {
-+    if (n.optionalFlags.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(n.optionalFlags.map(([name2]) => name2).join(" "))}`);
++    const names = [...n.optionalFlags, ...n.shortOptionalFlags].map(([name2]) => name2).sort();
++    if (names.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(names.join(" "))}`);
 +  }
 +  lines.push("  )");
 +  lines.push("  _p2p_values=(");
@@ -160,14 +197,19 @@ index e9131a2..403231d 100755
 +    "  )",
 +    '  cur="${words[CURRENT]}"',
 +    '  prev="${words[CURRENT-1]:-}"',
++    "  noflags=0",
 +    "  # The command path so far: words that are not flags, skipping the value",
 +    "  # after a flag that takes one.",
 +    "  for ((i = 2; i < CURRENT; i++)); do",
 +    '    w="${words[i]}"',
-+    '    if [[ "$w" == -* ]]; then',
++    '    if [[ "$w" == "--" ]]; then',
++    "      # End of options: everything after is a positional, never a flag,",
++    "      # and no flags are offered past it.",
++    "      noflags=1",
++    '    elif [[ "$w" == -* ]]; then',
 +    "      # A value written as --flag=value is already given, so it does not",
 +    "      # swallow the next word.",
-+    '      if [[ "$w" != *=* && " ${_p2p_value_flags[${(j: :)path:-__root__}]:-} " == *" $w "* ]]; then ((i++)); fi',
++    '      if [[ "$w" != *=* && " ${_p2p_value_flags[${(j: :)path:-__root__}]:-} " == *" $w "* && "${words[i + 1]:-}" != "--" ]]; then ((i++)); fi',
 +    "      # An optional value may be omitted: skip the next word only when it",
 +    "      # is a plain word, not a flag and not a subcommand of the current path.",
 +    '      # (The zsh subs table holds "name:description" lines, so the check',
@@ -178,13 +220,18 @@ index e9131a2..403231d 100755
 +    '        if [[ -n "$nxt" && "$nxt" != -* && ${subnames[(I)${(b)nxt}:*]} -eq 0 ]]; then ((i++)); fi',
 +    "      fi",
 +    "    else",
-+    '      path+=("$w")',
++    "      # Only a subcommand extends the path: a positional argument (a",
++    "      # session id, a user, a label) must not poison the flag lookup.",
++    '      subnames=("${(@f)_p2p_subs[${(j: :)path:-__root__}]:-}")',
++    '      if (( ${subnames[(I)${(b)w}:*]} > 0 )); then path+=("$w"); fi',
 +    "    fi",
 +    "  done",
 +    '  key="${(j: :)path:-__root__}"',
-+    "  # Completing the value of a flag: nothing to offer.",
-+    '  if [[ " ${_p2p_value_flags[$key]:-} " == *" $prev "* ]]; then return; fi',
-+    '  if [[ "$cur" == -* ]]; then',
++    "  # Completing the value of a flag: nothing to offer. A previous word of",
++    "  # the form --flag= means its value is being typed too.",
++    '  if (( ! noflags )) && [[ " ${_p2p_value_flags[$key]:-} " == *" $prev "* ]]; then return; fi',
++    '  if (( ! noflags )) && [[ "$prev" == -*=* ]]; then return; fi',
++    '  if [[ "$cur" == -* ]] && (( ! noflags )); then',
 +    "    local -a flags",
 +    "    flags=(${=_p2p_flags[$key]:-} ${=_p2p_value_flags[$key]:-} ${=_p2p_optional_flags[$key]:-})",
 +    '    (( ${#flags} > 0 )) && compadd -- "${flags[@]}"',
@@ -204,10 +251,11 @@ index e9131a2..403231d 100755
 +    "# this call the first TAB only defines _p2p and completes nothing. When",
 +    "# the script is sourced directly (source <(p2p completion zsh)) there is",
 +    "# no completion context, so the call is skipped instead of erroring on",
-+    "# compadd/_describe.",
-+    '(( ${+words} && ${+CURRENT} )) && _p2p "$@"',
++    "# compadd/_describe. The if form keeps the script's exit status 0 when",
++    "# sourced directly (a && chain would exit 1 on the skipped call).",
++    'if (( ${+words} && ${+CURRENT} )); then _p2p "$@"; fi',
 +    "# Register the completion when sourced directly after compinit ran.",
-+    "(( $+functions[compdef] )) && compdef _p2p p2p"
++    "if (( $+functions[compdef] )); then compdef _p2p p2p; fi"
 +  );
 +  return lines.join("\n");
 +}
@@ -227,9 +275,13 @@ index e9131a2..403231d 100755
 +  const topSubs = top ? top.subs.map(([name2]) => name2) : [];
 +  const valueFlags = [...new Set(nodes.flatMap((n) => n.valueFlags.map(([name2]) => name2)))].sort();
 +  const optionalFlags = [...new Set(nodes.flatMap((n) => n.optionalFlags.map(([name2]) => name2)))].sort();
++  const shortValueFlags = [...new Set(nodes.flatMap((n) => n.shortValueFlags.map(([name2]) => name2)))].sort();
++  const shortOptionalFlags = [...new Set(nodes.flatMap((n) => n.shortOptionalFlags.map(([name2]) => name2)))].sort();
 +  lines.push(
 +    `set -g _p2p_value_flags_all ${valueFlags.join(" ")}`,
 +    `set -g _p2p_optional_flags_all ${optionalFlags.join(" ")}`,
++    `set -g _p2p_short_value_flags_all ${shortValueFlags.join(" ")}`,
++    `set -g _p2p_short_optional_flags_all ${shortOptionalFlags.join(" ")}`,
 +    `set -g _p2p_top_subs ${topSubs.join(" ")}`,
 +    "function __p2p_first_is",
 +    "  # True when the first subcommand word on the line is $argv[1]. Flags and",
@@ -242,7 +294,7 @@ index e9131a2..403231d 100755
 +    "  while test $i -le (count $tokens)",
 +    "    set -l t $tokens[$i]",
 +    "    if string match -q -- '-*' $t",
-+    "      if contains -- $t $_p2p_value_flags_all",
++    "      if contains -- $t $_p2p_value_flags_all; or contains -- $t $_p2p_short_value_flags_all",
 +    "        # A required value flag eats the next plain word.",
 +    "        set -l nxt $tokens[(math $i + 1)]",
 +    `        if test -n "$nxt"; and not string match -q -- '-*' $nxt`,
@@ -250,7 +302,7 @@ index e9131a2..403231d 100755
 +    "        else",
 +    "          set i (math $i + 1)",
 +    "        end",
-+    "      else if contains -- $t $_p2p_optional_flags_all",
++    "      else if contains -- $t $_p2p_optional_flags_all; or contains -- $t $_p2p_short_optional_flags_all",
 +    "        # An optional value may be omitted: skip the next word only when",
 +    "        # it is a plain word, not a flag and not a top-level subcommand.",
 +    "        set -l nxt $tokens[(math $i + 1)]",
@@ -287,6 +339,15 @@ index e9131a2..403231d 100755
 +    for (const [name2, desc] of n.optionalFlags) {
 +      lines.push(`complete -c p2p -n ${fishSq(flagCond)} -l ${name2.slice(2)} -d ${fishSq(desc)}`);
 +    }
++    for (const [name2, desc] of n.shortFlags) {
++      lines.push(`complete -c p2p -n ${fishSq(flagCond)} -s ${name2.slice(1)} -d ${fishSq(desc)}`);
++    }
++    for (const [name2, desc] of n.shortValueFlags) {
++      lines.push(`complete -c p2p -n ${fishSq(flagCond)} -s ${name2.slice(1)} -r -d ${fishSq(desc)}`);
++    }
++    for (const [name2, desc] of n.shortOptionalFlags) {
++      lines.push(`complete -c p2p -n ${fishSq(flagCond)} -s ${name2.slice(1)} -d ${fishSq(desc)}`);
++    }
 +    if (n.values.length > 0) {
 +      lines.push(`complete -c p2p -n ${fishSq(`${fishCondition(n.path, subs, topSubs)}; and not __fish_seen_subcommand_from ${n.values.join(" ")}`)} -a ${fishSq(n.values.join(" "))}`);
 +    }
@@ -308,7 +369,7 @@ index e9131a2..403231d 100755
  // packages/p2p/src/prompt/picker.ts
  function initialState(spec) {
    const checked = spec.multi ? spec.choices.filter((c) => c.checked && !c.disabled).map((c) => c.value) : [];
-@@ -44708,7 +45007,7 @@ init_version();
+@@ -44708,7 +45068,7 @@ init_version();
  init_features();
  var SETTLE_MS = 5e3;
  var realOps = { ...identity_exports, ...social_exports, ...circle_ops_exports, ...sessions_exports, ...codes_exports, ...rotation_exports, ...projects_exports, watch, doctor };
@@ -317,7 +378,7 @@ index e9131a2..403231d 100755
  var WIDENING = /* @__PURE__ */ new Set(["project share", "circle default", "invite", "join", "accept", "trust add", "held approve", "circle invite", "circle join", "circle policy", "unblock", "link start", "link join", "identity follow", "extensions enable"]);
  function wideningOf(cmd) {
    const path2 = [];
-@@ -44832,6 +45131,10 @@ function buildProgram(deps) {
+@@ -44832,6 +45192,10 @@ function buildProgram(deps) {
      io2.out(o.json ? safeJson(info) : `p2p ${VERSION} · protocol 3.${PROTO_MINOR} · node ${process.version}
  ${CLI_CAPS.join(", ")}`);
    });
@@ -328,7 +389,7 @@ index e9131a2..403231d 100755
    const run = (fn, opts = {}) => async (...args) => {
      const cmd = args[args.length - 1];
      const json = Boolean(cmd.opts().json);
-@@ -45056,7 +45359,7 @@ Check the other device shows the same code, and confirm there. Waiting…`);
+@@ -45056,7 +45420,7 @@ Check the other device shows the same code, and confirm there. Waiting…`);
        human: [`This device is now ${r.address} (${r.did})${r.keyholder ? ", a key holder" : ""}.`, "", `Check it: ${p2p} whoami    Invite someone: ${p2p} invite <their name>`].join("\n")
      };
    };
@@ -337,7 +398,7 @@ index e9131a2..403231d 100755
      run(
        async (app, o) => {
          if (!o.yes && !io2.prompt) throw new CliError("usage", "init asks about a backup: run it in a terminal, or pass --yes in scripts");
-@@ -45095,7 +45398,7 @@ ${backup2}
+@@ -45095,7 +45459,7 @@ ${backup2}
        { requireIdentity: false }
      )
    );
@@ -346,7 +407,7 @@ index e9131a2..403231d 100755
      run(
        async (app, o) => {
          let mode = o.backupFile !== void 0 ? "file" : o.printBackup ? "print" : o.backup === false ? "none" : void 0;
-@@ -45335,7 +45638,7 @@ ${say(s2)}${note2}` };
+@@ -45335,7 +45699,7 @@ ${say(s2)}${note2}` };
  ${r.phrase}` };
      })
    );
@@ -355,7 +416,7 @@ index e9131a2..403231d 100755
      run(
        async (app, o) => {
          let phrase;
-@@ -45382,7 +45685,7 @@ Friendships aren't in the phrase: invite your friends again.`
+@@ -45382,7 +45746,7 @@ Friendships aren't in the phrase: invite your friends again.`
        return { json: r, human: `Version ${r.ver} is on ${plural(r.ok.length, "relay")}: ${r.ok.join(", ")}.` };
      })
    );
@@ -364,7 +425,7 @@ index e9131a2..403231d 100755
      "after",
      [
        "",
-@@ -45523,7 +45826,7 @@ Check the other device shows the same code, and confirm there. Waiting…`);
+@@ -45523,7 +45887,7 @@ Check the other device shows the same code, and confirm there. Waiting…`);
      })
    );
    const profile = program2.command("profile").description("Your public profile (bio, avatar, links)");
@@ -373,7 +434,7 @@ index e9131a2..403231d 100755
      run(async (app, o) => {
        const r = await ops.profileSet(app, { bio: o.bio, avatar: o.avatar, links: o.link, clear: o.clear });
        return { json: r, human: `Profile updated (document version ${r.ver}).` };
-@@ -45554,7 +45857,7 @@ ${r.publish}` };
+@@ -45554,7 +45918,7 @@ ${r.publish}` };
        return { json: r, human: lines.join("\n") };
      })
    );
@@ -382,7 +443,7 @@ index e9131a2..403231d 100755
      run(async (app, label, o) => {
        if (o.link) {
          await app.connect({ allowNone: true });
-@@ -45962,7 +46265,7 @@ or, for a browser: ${r2.web}` };
+@@ -45962,7 +46326,7 @@ or, for a browser: ${r2.web}` };
  ! unreachable: ${relays2.failed.map((f) => f.url).join(", ")}` : ""), pretty: (p) => prettyPeers(r, relays2, p) };
      })
    );
@@ -391,7 +452,7 @@ index e9131a2..403231d 100755
      if (!canAsk(cmd)) {
        if (o.fromSession === void 0) cmd.error("error: required option '--from-session <sid>' not specified", { code: "commander.missingMandatoryOptionValue" });
        if (o.to === void 0) cmd.error("error: required option '--to <address>' not specified", { code: "commander.missingMandatoryOptionValue" });
-@@ -46119,7 +46422,7 @@ note: ${taint}` : ""}` : "";
+@@ -46119,7 +46483,7 @@ note: ${taint}` : ""}` : "";
        };
      })
    );
@@ -400,7 +461,7 @@ index e9131a2..403231d 100755
      run(async (app, o) => {
        let agents;
        if (o.agentsJson !== void 0) {
-@@ -46143,7 +46446,7 @@ ${formatRoster(r.roster)}`,
+@@ -46143,7 +46507,7 @@ ${formatRoster(r.roster)}`,
      })
    );
    const session = program2.command("session").description("Session settings");
@@ -409,7 +470,7 @@ index e9131a2..403231d 100755
      run(async (app, sid, o) => {
        const r = await ops.roster(app, sid, o);
        return { json: { roster: r }, human: formatRoster(r) };
-@@ -46167,7 +46470,7 @@ ${formatRoster(r.roster)}`,
+@@ -46167,7 +46531,7 @@ ${formatRoster(r.roster)}`,
      if (v.graph) lines.push(`  graph: ${graphTargetLine(v.graph)}`, `    (${graphPlaintextNote(v.graph)})`);
      return lines.join("\n");
    };
@@ -418,7 +479,7 @@ index e9131a2..403231d 100755
      run(async (app, named, o) => {
        const dir = o.dir ?? sessionWorkdir(app.env);
        let circlesIn = [...named];
-@@ -46317,7 +46620,7 @@ ${projectView2(r.project)}` };
+@@ -46317,7 +46681,7 @@ ${projectView2(r.project)}` };
        { requireIdentity: false }
      )
    );
@@ -455,10 +516,10 @@ index d5023a8..c74f0d3 100644
  Every line has `kind`, `id`, `at` (ms) and a verified `from: {userId, did, address, self}`. Session events add `own`, `sid`, `ref`, `rule` and `viewerRule`, plus `toSession` when the event is addressed to one of your sessions:
 diff --git a/packages/p2p/src/__tests__/completion.test.ts b/packages/p2p/src/__tests__/completion.test.ts
 new file mode 100644
-index 0000000..ba8040b
+index 0000000..192ed53
 --- /dev/null
 +++ b/packages/p2p/src/__tests__/completion.test.ts
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,812 @@
 +// Copyright 2026 Ix Infrastructure Inc.
 +//
 +// `p2p completion <shell>`: the generated scripts complete subcommands and
@@ -619,6 +680,15 @@ index 0000000..ba8040b
 +          "run_case ci p2p ci",
 +          'run_case circle p2p circle ""',
 +          "run_case circle-invite-flags p2p circle invite --",
++          // A positional argument must not poison the flag lookup: the
++          // roster's session id and the invite's label are positionals.
++          "run_case roster-positional p2p session roster sid123 --",
++          "run_case invite-positional p2p invite alice --",
++          // Past -- only subcommands and values are offered, never flags.
++          'run_case circle-dd p2p circle -- ""',
++          "run_case invite-dd-flags p2p circle invite -- --",
++          // Short flags are offered too (-y has a long form --yes).
++          "run_case join-dash p2p join -",
 +          'run_case completion p2p completion ""',
 +          'run_case send-to p2p send --to ""',
 +          "",
@@ -649,7 +719,31 @@ index 0000000..ba8040b
 +      expect(flags).toContain("--help");
 +      expect(flags).toContain("--json");
 +      expect(flags).toContain("--link");
-+      expect(sections.get("completion")).toEqual(["--help", "bash", "zsh", "fish"]); // compgen keeps word-list order
++      const roster = sections.get("roster-positional") ?? [];
++      expect(roster).toContain("--help");
++      expect(roster).toContain("--json");
++      expect(roster).toContain("--private");
++      expect(roster).toContain("--add");
++      expect(roster).toContain("--circle");
++      expect(roster).toContain("--remove");
++      const invitePos = sections.get("invite-positional") ?? [];
++      expect(invitePos).toContain("--help");
++      expect(invitePos).toContain("--json");
++      expect(invitePos).toContain("--to");
++      expect(invitePos).toContain("--circle");
++      expect(invitePos).toContain("--link");
++      const circleDd = sections.get("circle-dd") ?? [];
++      expect(circleDd).toContain("create");
++      expect(circleDd).toContain("invite");
++      expect(circleDd).toContain("join");
++      expect(circleDd).not.toContain("--help");
++      expect(sections.get("invite-dd-flags")).toEqual([]);
++      const joinDash = sections.get("join-dash") ?? [];
++      expect(joinDash).toContain("-y");
++      expect(joinDash).toContain("--yes");
++      expect(joinDash).toContain("-h");
++      expect(joinDash).toContain("--help");
++      expect(sections.get("completion")).toEqual(["--help", "-h", "bash", "zsh", "fish"]); // compgen keeps word-list order
 +      expect(sections.get("send-to")).toEqual([]);
 +    } finally {
 +      rmSync(dir, { recursive: true, force: true });
@@ -689,6 +783,14 @@ index 0000000..ba8040b
 +          'run_case top p2p ""',
 +          'run_case circle p2p circle ""',
 +          "run_case circle-invite-flags p2p circle invite --",
++          // A positional argument must not poison the flag lookup.
++          "run_case roster-positional p2p session roster sid123 --",
++          "run_case invite-positional p2p invite alice --",
++          // Past -- only subcommands are offered, never flags.
++          'run_case circle-dd p2p circle -- ""',
++          "run_case invite-dd-flags p2p circle invite -- --",
++          // Short flags are offered too.
++          "run_case join-dash p2p join -",
 +          'run_case completion p2p completion ""',
 +          'run_case send-to p2p send --to ""',
 +          "",
@@ -697,6 +799,9 @@ index 0000000..ba8040b
 +      const { stdout } = await run("zsh", [check]);
 +      const sections = new Map<string, string[]>();
 +      let current = "";
++      // Output before the first `==` marker is the load-time call: the
++      // first TAB after install, which the test below asserts on.
++      const firstLoad: string[] = [];
 +      for (const line of stdout.split("\n")) {
 +        const m = line.match(/^== (.+)$/);
 +        if (m) {
@@ -704,8 +809,14 @@ index 0000000..ba8040b
 +          sections.set(current, []);
 +        } else if (current && line !== "") {
 +          sections.get(current)!.push(line);
++        } else if (!current && line !== "") {
++          firstLoad.push(line);
 +        }
 +      }
++      // The load-time call already completed the top level (first TAB).
++      expect(firstLoad.join(" ")).toMatch(/(^| )circle:/);
++      expect(firstLoad.join(" ")).toMatch(/(^| )version:/);
++      expect(firstLoad.join(" ")).not.toMatch(/(^| )home:/);
 +      const top = (sections.get("top") ?? []).join(" ");
 +      expect(top).toMatch(/(^| )circle:/);
 +      expect(top).toMatch(/(^| )version:/);
@@ -717,6 +828,30 @@ index 0000000..ba8040b
 +      expect(flags).toContain("--help");
 +      expect(flags).toContain("--json");
 +      expect(flags).toContain("--link");
++      const roster = (sections.get("roster-positional") ?? []).join(" ");
++      expect(roster).toContain("--help");
++      expect(roster).toContain("--json");
++      expect(roster).toContain("--private");
++      expect(roster).toContain("--add");
++      expect(roster).toContain("--circle");
++      expect(roster).toContain("--remove");
++      const invitePos = (sections.get("invite-positional") ?? []).join(" ");
++      expect(invitePos).toContain("--help");
++      expect(invitePos).toContain("--json");
++      expect(invitePos).toContain("--to");
++      expect(invitePos).toContain("--circle");
++      expect(invitePos).toContain("--link");
++      const circleDd = (sections.get("circle-dd") ?? []).join(" ");
++      expect(circleDd).toMatch(/(^| )create:/);
++      expect(circleDd).not.toContain("--help");
++      expect(sections.get("invite-dd-flags")).toEqual([]);
++      const joinDash = (sections.get("join-dash") ?? []).join(" ").split(/\s+/);
++      // Word membership, not substring: "-y" is a substring of "--yes",
++      // so a plain toContain would pass even without short flags.
++      expect(joinDash).toContain("-y");
++      expect(joinDash).toContain("--yes");
++      expect(joinDash).toContain("-h");
++      expect(joinDash).toContain("--help");
 +      const completion = (sections.get("completion") ?? []).join(" ");
 +      expect(completion).toContain("bash");
 +      expect(completion).toContain("zsh");
@@ -726,6 +861,52 @@ index 0000000..ba8040b
 +      rmSync(dir, { recursive: true, force: true });
 +    }
 +  }, 30_000);
++
++  it("the zsh script sources cleanly outside a completion context", async () => {
++    const dir = mkdtempSync(join(tmpdir(), "p2p-completion-"));
++    try {
++      const r = await runCli(["completion", "zsh"], {});
++      expect(r.code).toBe(0);
++      const script = join(dir, "p2p.zsh");
++      writeFileSync(script, r.out.join("\n"));
++      // No words/CURRENT set and no compinit run: sourcing must define
++      // _p2p, print nothing, and exit 0 (the load-time call is skipped).
++      const plain = join(dir, "plain.zsh");
++      writeFileSync(
++        plain,
++        [`source "${script}"`, 'print -r -- "EXIT:$?"', 'print -r -- "HAS:$+functions[_p2p]"', "exit 0", ""].join("\n"),
++      );
++      const { stdout, stderr } = await run("zsh", [plain]);
++      expect(stderr).toBe("");
++      expect(stdout).toContain("EXIT:0");
++      expect(stdout).toContain("HAS:1");
++      expect(stdout).not.toContain("COMPADD:");
++      expect(stdout).not.toContain("DESCRIBE:");
++      // After compinit ran, sourcing registers the completion and still
++      // exits 0 with no output.
++      const withCompinit = join(dir, "compinit.zsh");
++      writeFileSync(
++        withCompinit,
++        [
++          "autoload -Uz compinit",
++          "compinit -D -u",
++          `source "${script}"`,
++          'print -r -- "EXIT:$?"',
++          'print -r -- "HAS:$+functions[_p2p]"',
++          "exit 0",
++          "",
++        ].join("\n"),
++      );
++      const second = await run("zsh", [withCompinit]);
++      expect(second.stderr).toBe("");
++      expect(second.stdout).toContain("EXIT:0");
++      expect(second.stdout).toContain("HAS:1");
++      expect(second.stdout).not.toContain("COMPADD:");
++      expect(second.stdout).not.toContain("DESCRIBE:");
++    } finally {
++      rmSync(dir, { recursive: true, force: true });
++    }
++  }, 60_000);
 +
 +  it.skipIf(!fishAvailable)("the fish script completes through fish itself", async () => {
 +    const dir = mkdtempSync(join(tmpdir(), "p2p-completion-"));
@@ -773,6 +954,28 @@ index 0000000..ba8040b
 +      expect(sendFlags).toContain("--project-dir");
 +      expect(sendFlags).toContain("--project-dirs-over");
 +      expect(await fishComplete(script, "p2p send --to ", cwd)).toEqual([]);
++      // A positional argument must not poison the flag lookup.
++      const roster = await fishComplete(script, "p2p session roster sid123 --", cwd);
++      expect(roster).toContain("--help");
++      expect(roster).toContain("--json");
++      expect(roster).toContain("--private");
++      expect(roster).toContain("--add");
++      expect(roster).toContain("--circle");
++      expect(roster).toContain("--remove");
++      const invitePos = await fishComplete(script, "p2p invite alice --", cwd);
++      expect(invitePos).toContain("--help");
++      expect(invitePos).toContain("--json");
++      expect(invitePos).toContain("--to");
++      expect(invitePos).toContain("--circle");
++      expect(invitePos).toContain("--link");
++      // Past -- no flags are offered.
++      expect(await fishComplete(script, "p2p circle invite -- --", cwd)).toEqual([]);
++      // Short flags are offered too.
++      const joinDash = await fishComplete(script, "p2p join -", cwd);
++      expect(joinDash).toContain("-y");
++      expect(joinDash).toContain("--yes");
++      expect(joinDash).toContain("-h");
++      expect(joinDash).toContain("--help");
 +      // A required value flag keeps -r; an optional one must not have it.
 +      const text = r.out.join("\n");
 +      expect(text).toMatch(/-l to -r -d/);
@@ -841,6 +1044,13 @@ index 0000000..ba8040b
 +          'run_case group-opt-val p2p group --note foo ""',
 +          'run_case group-opt-eq p2p group --note=xyz sub ""',
 +          'run_case group-opt-flag p2p group --note --help ""',
++          // Real Bash splits --flag=value at "=" (COMP_WORDBREAKS), so the
++          // words arrive as --token, =, abc instead of one --token=abc word.
++          'run_case group-eq-split p2p group --token = abc sub ""',
++          'run_case group-eq-split-val p2p group --token = sub ""',
++          'run_case group-eq-after p2p group --token = ""',
++          'run_case group-eq-midval p2p group --token = ab',
++          'run_case group-eq-done p2p group --token = ab ""',
 +          'run_case group-top p2p group ""',
 +          "",
 +        ].join("\n"),
@@ -857,13 +1067,18 @@ index 0000000..ba8040b
 +          sections.get(current)!.push(line);
 +        }
 +      }
-+      const group = ["sub", "--help", "--token", "--note"];
-+      expect(sections.get("group-eq")).toEqual(["--help"]);
-+      expect(sections.get("group-eq-val")).toEqual(["--help"]);
-+      expect(sections.get("group-opt-sub")).toEqual(["--help"]);
++      const group = ["sub", "--help", "-h", "--token", "--note"];
++      expect(sections.get("group-eq")).toEqual(["--help", "-h"]);
++      expect(sections.get("group-eq-val")).toEqual(["--help", "-h"]);
++      expect(sections.get("group-opt-sub")).toEqual(["--help", "-h"]);
 +      expect(sections.get("group-opt-val")).toEqual(group);
-+      expect(sections.get("group-opt-eq")).toEqual(["--help"]);
++      expect(sections.get("group-opt-eq")).toEqual(["--help", "-h"]);
 +      expect(sections.get("group-opt-flag")).toEqual(group);
++      expect(sections.get("group-eq-split")).toEqual(["--help", "-h"]);
++      expect(sections.get("group-eq-split-val")).toEqual(group);
++      expect(sections.get("group-eq-after")).toEqual([]);
++      expect(sections.get("group-eq-midval")).toEqual([]);
++      expect(sections.get("group-eq-done")).toEqual(group);
 +      expect(sections.get("group-top")).toEqual(group);
 +    } finally {
 +      rmSync(dir, { recursive: true, force: true });
@@ -901,6 +1116,11 @@ index 0000000..ba8040b
 +          'run_case group-opt-val p2p group --note foo ""',
 +          'run_case group-opt-eq p2p group --note=xyz sub ""',
 +          'run_case group-opt-flag p2p group --note --help ""',
++          // The previous word is --flag=, so a value is being typed.
++          'run_case group-eq-prev p2p group --token= ""',
++          // Past -- only subcommands are offered, never flags.
++          'run_case group-dd p2p group -- ""',
++          'run_case group-dd-flags p2p group sub -- --',
 +          'run_case group-top p2p group ""',
 +          "",
 +        ].join("\n"),
@@ -923,6 +1143,12 @@ index 0000000..ba8040b
 +      expect(sections.get("group-eq-val")).toEqual([]);
 +      expect(sections.get("group-opt-sub")).toEqual([]);
 +      expect(sections.get("group-opt-eq")).toEqual([]);
++      // A value is being typed after --flag=: no output at all.
++      expect(sections.get("group-eq-prev")).toEqual([]);
++      // Past -- only subcommands are offered, never flags.
++      expect((sections.get("group-dd") ?? []).join(" ")).toMatch(/(^| )sub:/);
++      expect((sections.get("group-dd") ?? []).join(" ")).not.toContain("--help");
++      expect(sections.get("group-dd-flags")).toEqual([]);
 +      // The optional flag's value was consumed, so the group is offered.
 +      for (const label of ["group-opt-val", "group-opt-flag", "group-top"]) {
 +        expect((sections.get(label) ?? []).join(" ")).toMatch(/(^| )sub:/);
@@ -957,6 +1183,155 @@ index 0000000..ba8040b
 +    }
 +  }, 30_000);
 +});
++
++describe("completion with short flags", () => {
++  // The real tree has no short value flag, so a synthetic tree pins the
++  // walk down: -t takes a value, -y is boolean.
++  function shortProgram() {
++    const program = new Command("p2p");
++    const group = program.command("group").description("A group");
++    group.command("sub").description("A subcommand");
++    group.option("-t, --token <token>", "A token");
++    group.option("-y, --yes", "Skip prompts");
++    return program;
++  }
++
++  it("bash offers short flags and skips the word after a short value flag", async () => {
++    const dir = mkdtempSync(join(tmpdir(), "p2p-completion-"));
++    try {
++      const script = join(dir, "p2p.bash");
++      writeFileSync(script, generateCompletion(shortProgram(), "bash"));
++      const check = join(dir, "check.sh");
++      writeFileSync(
++        check,
++        [
++          `source "${script}"`,
++          "run_case() {",
++          '  local label="$1"; shift',
++          '  COMP_WORDS=("$@")',
++          "  COMP_CWORD=$((${#COMP_WORDS[@]} - 1))",
++          "  COMPREPLY=()",
++          "  _p2p",
++          '  echo "== $label"',
++          '  if ((${#COMPREPLY[@]})); then printf \'%s\\n\' "${COMPREPLY[@]}"; fi',
++          "}",
++          'run_case group-top p2p group ""',
++          'run_case group-dash p2p group -',
++          'run_case group-short-val p2p group -t abc sub ""',
++          'run_case group-short-split p2p group -t = abc sub ""',
++          'run_case group-short-flag p2p group -y ""',
++          "",
++        ].join("\n"),
++      );
++      const { stdout } = await run("bash", [check]);
++      const sections = new Map<string, string[]>();
++      let current = "";
++      for (const line of stdout.split("\n")) {
++        const m = line.match(/^== (.+)$/);
++        if (m) {
++          current = m[1];
++          sections.set(current, []);
++        } else if (current && line !== "") {
++          sections.get(current)!.push(line);
++        }
++      }
++      const group = ["sub", "--help", "--yes", "-h", "-y", "--token", "-t"];
++      expect(sections.get("group-top")).toEqual(group);
++      // The "-" prefix filters out the subcommand, which does not start with one.
++      expect(sections.get("group-dash")).toEqual(["--help", "--yes", "-h", "-y", "--token", "-t"]);
++      expect(sections.get("group-short-val")).toEqual(["--help", "-h"]);
++      expect(sections.get("group-short-split")).toEqual(["--help", "-h"]);
++      expect(sections.get("group-short-flag")).toEqual(group);
++    } finally {
++      rmSync(dir, { recursive: true, force: true });
++    }
++  }, 30_000);
++
++  it("zsh offers short flags and skips the word after a short value flag", async () => {
++    const dir = mkdtempSync(join(tmpdir(), "p2p-completion-"));
++    try {
++      const script = join(dir, "p2p.zsh");
++      writeFileSync(script, generateCompletion(shortProgram(), "zsh"));
++      const check = join(dir, "check.zsh");
++      writeFileSync(
++        check,
++        [
++          'compadd() { print -r -- "COMPADD: $*"; }',
++          "_describe() {",
++          '  local spec="$1"; shift',
++          '  local name="$1"',
++          '  eval "print -r -- \\"DESCRIBE: \\${$name[@]}\\""',
++          "}",
++          'words=(p2p "")',
++          "CURRENT=2",
++          `source "${script}"`,
++          "run_case() {",
++          '  local label="$1"; shift',
++          '  words=("$@")',
++          "  CURRENT=${#words}",
++          '  print -r -- "== $label"',
++          "  _p2p",
++          "}",
++          'run_case group-top p2p group ""',
++          'run_case group-dash p2p group -',
++          'run_case group-short-val p2p group -t abc sub ""',
++          'run_case group-short-flag p2p group -y ""',
++          "",
++        ].join("\n"),
++      );
++      const { stdout } = await run("zsh", [check]);
++      const sections = new Map<string, string[]>();
++      let current = "";
++      for (const line of stdout.split("\n")) {
++        const m = line.match(/^== (.+)$/);
++        if (m) {
++          current = m[1];
++          sections.set(current, []);
++        } else if (current && line !== "") {
++          sections.get(current)!.push(line);
++        }
++      }
++      expect((sections.get("group-top") ?? []).join(" ")).toMatch(/(^| )sub:/);
++      // Word membership, not substring: "-t" is a substring of "--token",
++      // so a plain toContain would pass even without short flags.
++      const dash = (sections.get("group-dash") ?? []).join(" ").split(/\s+/);
++      expect(dash).toContain("-t");
++      expect(dash).toContain("--token");
++      expect(dash).toContain("-y");
++      expect(dash).toContain("--yes");
++      expect(dash).toContain("-h");
++      expect(dash).toContain("--help");
++      expect(sections.get("group-short-val")).toEqual([]);
++      expect((sections.get("group-short-flag") ?? []).join(" ")).toMatch(/(^| )sub:/);
++    } finally {
++      rmSync(dir, { recursive: true, force: true });
++    }
++  }, 30_000);
++
++  it.skipIf(!fishAvailable)("fish offers short flags and does not swallow the word after one", async () => {
++    const dir = mkdtempSync(join(tmpdir(), "p2p-completion-"));
++    try {
++      const script = join(dir, "p2p.fish");
++      writeFileSync(script, generateCompletion(shortProgram(), "fish"));
++      const cwd = join(dir, "work");
++      mkdirSync(cwd);
++      await run("fish", ["-n", script], { cwd });
++      // A short value flag before the first subcommand must not eat it.
++      expect(await fishComplete(script, "p2p -t abc group ", cwd)).toEqual(["sub"]);
++      expect(await fishComplete(script, "p2p -t=abc group ", cwd)).toEqual(["sub"]);
++      const flags = await fishComplete(script, "p2p group --", cwd);
++      expect(flags).toContain("--help");
++      expect(flags).toContain("--token");
++      expect(flags).toContain("--yes");
++      const dash = await fishComplete(script, "p2p group -", cwd);
++      expect(dash).toContain("-t");
++      expect(dash).toContain("-y");
++      expect(dash).toContain("-h");
++    } finally {
++      rmSync(dir, { recursive: true, force: true });
++    }
++  }, 30_000);
++});
 diff --git a/packages/p2p/src/cli.ts b/packages/p2p/src/cli.ts
 index 2eb1f1b..8a53acf 100644
 --- a/packages/p2p/src/cli.ts
@@ -986,10 +1361,10 @@ index 2eb1f1b..8a53acf 100644
      <A extends unknown[]>(fn: (app: App, ...args: A) => Promise<Output>, opts: { requireIdentity?: boolean; noDeadline?: boolean; waitDefault?: number; sends?: boolean; readOnly?: boolean } = {}) =>
 diff --git a/packages/p2p/src/completion.ts b/packages/p2p/src/completion.ts
 new file mode 100644
-index 0000000..8c53c4f
+index 0000000..afe040a
 --- /dev/null
 +++ b/packages/p2p/src/completion.ts
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,455 @@
 +// Copyright 2026 Ix Infrastructure Inc.
 +//
 +// Shell completions for `p2p`: `p2p completion <bash|zsh|fish>` prints a
@@ -1021,6 +1396,12 @@ index 0000000..8c53c4f
 +  valueFlags: [string, string][];
 +  /** Long flags whose value is optional, e.g. --backup-file [path], sorted. */
 +  optionalFlags: [string, string][];
++  /** Boolean short flags, e.g. -y, as [name, description], sorted. */
++  shortFlags: [string, string][];
++  /** Short flags that take a value, as [name, description], sorted. */
++  shortValueFlags: [string, string][];
++  /** Short flags whose value is optional, as [name, description], sorted. */
++  shortOptionalFlags: [string, string][];
 +  /** Values for the command's positional argument, when it takes a fixed set. */
 +  values: string[];
 +}
@@ -1049,8 +1430,19 @@ index 0000000..8c53c4f
 +    const flags: [string, string][] = [];
 +    const valueFlags: [string, string][] = [];
 +    const optionalFlags: [string, string][] = [];
++    const shortFlags: [string, string][] = [];
++    const shortValueFlags: [string, string][] = [];
++    const shortOptionalFlags: [string, string][] = [];
 +    for (const o of cmd.options as Option[]) {
 +      if (o.hidden) continue;
++      // A short flag is the same option as its long form, so it is kept in
++      // its own list (fish needs `-s y`, not `-l y`) but honoured the same
++      // way in the path walks below.
++      if (o.short) {
++        if (o.required) shortValueFlags.push([o.short, cleanDesc(o.description)]);
++        else if (o.optional) shortOptionalFlags.push([o.short, cleanDesc(o.description)]);
++        else shortFlags.push([o.short, cleanDesc(o.description)]);
++      }
 +      if (!o.long) continue;
 +      // A required value is always the next word; an optional value may be
 +      // omitted, so the two are kept apart: the path walk must not swallow
@@ -1062,13 +1454,19 @@ index 0000000..8c53c4f
 +    // Commander adds -h, --help to every command; it is not in .options
 +    // until help runs, so it is added here.
 +    flags.push(["--help", "Show help"]);
++    shortFlags.push(["-h", "Show help"]);
 +    const byName = (a: [string, string], b: [string, string]) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
++    const dedupSort = (xs: [string, string][]): [string, string][] =>
++      [...new Map(xs).entries()].map(([name, desc]): [string, string] => [name, desc]).sort(byName);
 +    nodes.push({
 +      path,
 +      subs,
-+      flags: [...new Map(flags).entries()].map(([name, desc]): [string, string] => [name, desc]).sort(byName),
-+      valueFlags: [...new Map(valueFlags).entries()].map(([name, desc]): [string, string] => [name, desc]).sort(byName),
-+      optionalFlags: [...new Map(optionalFlags).entries()].map(([name, desc]): [string, string] => [name, desc]).sort(byName),
++      flags: dedupSort(flags),
++      valueFlags: dedupSort(valueFlags),
++      optionalFlags: dedupSort(optionalFlags),
++      shortFlags: dedupSort(shortFlags),
++      shortValueFlags: dedupSort(shortValueFlags),
++      shortOptionalFlags: dedupSort(shortOptionalFlags),
 +      values: path.join(" ") === "completion" ? [...SHELLS] : [],
 +    });
 +  };
@@ -1104,17 +1502,22 @@ index 0000000..8c53c4f
 +  lines.push(")");
 +  lines.push("declare -gA _p2p_flags=(");
 +  for (const n of nodes) {
-+    if (n.flags.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(n.flags.map(([name]) => name).join(" "))}`);
++    // Short flags ride in the same word list: bash offers them like any
++    // other flag word, and the walk below matches them the same way.
++    const names = [...n.flags, ...n.shortFlags].map(([name]) => name).sort();
++    if (names.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(names.join(" "))}`);
 +  }
 +  lines.push(")");
 +  lines.push("declare -gA _p2p_value_flags=(");
 +  for (const n of nodes) {
-+    if (n.valueFlags.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(n.valueFlags.map(([name]) => name).join(" "))}`);
++    const names = [...n.valueFlags, ...n.shortValueFlags].map(([name]) => name).sort();
++    if (names.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(names.join(" "))}`);
 +  }
 +  lines.push(")");
 +  lines.push("declare -gA _p2p_optional_flags=(");
 +  for (const n of nodes) {
-+    if (n.optionalFlags.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(n.optionalFlags.map(([name]) => name).join(" "))}`);
++    const names = [...n.optionalFlags, ...n.shortOptionalFlags].map(([name]) => name).sort();
++    if (names.length > 0) lines.push(`  [${sq(keyOf(n.path))}]=${sq(names.join(" "))}`);
 +  }
 +  lines.push(")");
 +  lines.push("declare -gA _p2p_values=(");
@@ -1124,7 +1527,8 @@ index 0000000..8c53c4f
 +  lines.push(
 +    ")",
 +    "_p2p() {",
-+    "  local cur prev key i w nxt",
++    "  local cur prev key i w nxt noflags",
++    "  noflags=0",
 +    "  # The caller's IFS is not trusted: path joining and COMPREPLY word",
 +    "  # splitting both need the default separators.",
 +    "  local IFS=$' \\t\\n'",
@@ -1137,10 +1541,19 @@ index 0000000..8c53c4f
 +    "  i=0",
 +    "  while ((i < ${#words[@]})); do",
 +    '    w="${words[i]}"',
-+    '    if [[ "$w" == -* ]]; then',
++    '    if [[ "$w" == "--" ]]; then',
++    "      # End of options: everything after is a positional, never a flag,",
++    "      # and no flags are offered past it.",
++    "      noflags=1",
++    '    elif [[ "$w" == -* ]]; then',
 +    '      # A value written as --flag=value is already given, so it does not',
-+    '      # swallow the next word.',
-+    '      if [[ "$w" != *=* && " ${_p2p_value_flags[${path[*]:-__root__}]:-} " == *" $w "* ]]; then i=$((i + 1)); fi',
++    '      # swallow the next word. Real Bash also splits --flag=value at "="',
++    '      # (COMP_WORDBREAKS), so the next word may be a bare "=" with the',
++    '      # value as the word after that: skip both.',
++    '      if [[ "$w" != *=* && " ${_p2p_value_flags[${path[*]:-__root__}]:-} " == *" $w "* && "${words[i + 1]:-}" != "--" ]]; then',
++    "        i=$((i + 1))",
++    '        if [[ "${words[i]:-}" == "=" ]]; then i=$((i + 1)); fi',
++    "      fi",
 +    '      # An optional value may be omitted: skip the next word only when it',
 +    '      # is a plain word, not a flag and not a subcommand of the current path.',
 +    '      if [[ "$w" != *=* && " ${_p2p_optional_flags[${path[*]:-__root__}]:-} " == *" $w "* ]]; then',
@@ -1148,14 +1561,22 @@ index 0000000..8c53c4f
 +    '        if [[ -n "$nxt" && "$nxt" != -* && " ${_p2p_subs[${path[*]:-__root__}]:-} " != *" $nxt "* ]]; then i=$((i + 1)); fi',
 +    "      fi",
 +    "    else",
-+    '      path+=("$w")',
++    "      # Only a subcommand extends the path: a positional argument (a",
++    "      # session id, a user, a label) must not poison the flag lookup.",
++    '      if [[ " ${_p2p_subs[${path[*]:-__root__}]:-} " == *" $w "* ]]; then path+=("$w"); fi',
 +    "    fi",
 +    "    i=$((i + 1))",
 +    "  done",
 +    '  key="${path[*]:-__root__}"',
-+    "  # Completing the value of a flag: nothing to offer.",
-+    '  if [[ " ${_p2p_value_flags[$key]:-} " == *" $prev "* ]]; then return 0; fi',
-+    '  COMPREPLY=($(compgen -W "${_p2p_subs[$key]:-} ${_p2p_flags[$key]:-} ${_p2p_value_flags[$key]:-} ${_p2p_optional_flags[$key]:-} ${_p2p_values[$key]:-}" -- "$cur"))',
++    "  # Completing the value of a flag: nothing to offer. Real Bash splits",
++    "  # --flag=value at \"=\", so the word before the cursor may be \"=\" or",
++    "  # \"=value\" while a flag value is being typed.",
++    '  if (( ! noflags )) && [[ " ${_p2p_value_flags[$key]:-} " == *" $prev "* || "$prev" == =* ]]; then return 0; fi',
++    '  if (( noflags )); then',
++    '    COMPREPLY=($(compgen -W "${_p2p_subs[$key]:-} ${_p2p_values[$key]:-}" -- "$cur"))',
++    "  else",
++    '    COMPREPLY=($(compgen -W "${_p2p_subs[$key]:-} ${_p2p_flags[$key]:-} ${_p2p_value_flags[$key]:-} ${_p2p_optional_flags[$key]:-} ${_p2p_values[$key]:-}" -- "$cur"))',
++    "  fi",
 +    "}",
 +    "complete -F _p2p p2p",
 +  );
@@ -1171,7 +1592,7 @@ index 0000000..8c53c4f
 +    "# zsh completion for p2p. Generated by `p2p completion zsh`.",
 +    "# Install: mkdir -p ~/.zsh/completions && p2p completion zsh > ~/.zsh/completions/_p2p (and add that directory to fpath)",
 +    "_p2p() {",
-+    "  local cur prev key i w nxt",
++    "  local cur prev key i w nxt noflags",
 +    "  local -a path subnames",
 +    "  typeset -A _p2p_subs _p2p_flags _p2p_value_flags _p2p_optional_flags _p2p_values",
 +    "  _p2p_subs=(",
@@ -1184,17 +1605,21 @@ index 0000000..8c53c4f
 +  lines.push("  )");
 +  lines.push("  _p2p_flags=(");
 +  for (const n of nodes) {
-+    if (n.flags.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(n.flags.map(([name]) => name).join(" "))}`);
++    // Short flags ride in the same word list as the long ones.
++    const names = [...n.flags, ...n.shortFlags].map(([name]) => name).sort();
++    if (names.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(names.join(" "))}`);
 +  }
 +  lines.push("  )");
 +  lines.push("  _p2p_value_flags=(");
 +  for (const n of nodes) {
-+    if (n.valueFlags.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(n.valueFlags.map(([name]) => name).join(" "))}`);
++    const names = [...n.valueFlags, ...n.shortValueFlags].map(([name]) => name).sort();
++    if (names.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(names.join(" "))}`);
 +  }
 +  lines.push("  )");
 +  lines.push("  _p2p_optional_flags=(");
 +  for (const n of nodes) {
-+    if (n.optionalFlags.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(n.optionalFlags.map(([name]) => name).join(" "))}`);
++    const names = [...n.optionalFlags, ...n.shortOptionalFlags].map(([name]) => name).sort();
++    if (names.length > 0) lines.push(`    ${sq(keyOf(n.path))} ${sq(names.join(" "))}`);
 +  }
 +  lines.push("  )");
 +  lines.push("  _p2p_values=(");
@@ -1205,14 +1630,19 @@ index 0000000..8c53c4f
 +    "  )",
 +    '  cur="${words[CURRENT]}"',
 +    '  prev="${words[CURRENT-1]:-}"',
++    "  noflags=0",
 +    "  # The command path so far: words that are not flags, skipping the value",
 +    "  # after a flag that takes one.",
 +    "  for ((i = 2; i < CURRENT; i++)); do",
 +    '    w="${words[i]}"',
-+    '    if [[ "$w" == -* ]]; then',
++    '    if [[ "$w" == "--" ]]; then',
++    "      # End of options: everything after is a positional, never a flag,",
++    "      # and no flags are offered past it.",
++    "      noflags=1",
++    '    elif [[ "$w" == -* ]]; then',
 +    '      # A value written as --flag=value is already given, so it does not',
 +    '      # swallow the next word.',
-+    '      if [[ "$w" != *=* && " ${_p2p_value_flags[${(j: :)path:-__root__}]:-} " == *" $w "* ]]; then ((i++)); fi',
++    '      if [[ "$w" != *=* && " ${_p2p_value_flags[${(j: :)path:-__root__}]:-} " == *" $w "* && "${words[i + 1]:-}" != "--" ]]; then ((i++)); fi',
 +    '      # An optional value may be omitted: skip the next word only when it',
 +    '      # is a plain word, not a flag and not a subcommand of the current path.',
 +    '      # (The zsh subs table holds "name:description" lines, so the check',
@@ -1223,13 +1653,18 @@ index 0000000..8c53c4f
 +    '        if [[ -n "$nxt" && "$nxt" != -* && ${subnames[(I)${(b)nxt}:*]} -eq 0 ]]; then ((i++)); fi',
 +    "      fi",
 +    "    else",
-+    '      path+=("$w")',
++    "      # Only a subcommand extends the path: a positional argument (a",
++    "      # session id, a user, a label) must not poison the flag lookup.",
++    '      subnames=("${(@f)_p2p_subs[${(j: :)path:-__root__}]:-}")',
++    '      if (( ${subnames[(I)${(b)w}:*]} > 0 )); then path+=("$w"); fi',
 +    "    fi",
 +    "  done",
 +    '  key="${(j: :)path:-__root__}"',
-+    "  # Completing the value of a flag: nothing to offer.",
-+    '  if [[ " ${_p2p_value_flags[$key]:-} " == *" $prev "* ]]; then return; fi',
-+    '  if [[ "$cur" == -* ]]; then',
++    "  # Completing the value of a flag: nothing to offer. A previous word of",
++    "  # the form --flag= means its value is being typed too.",
++    '  if (( ! noflags )) && [[ " ${_p2p_value_flags[$key]:-} " == *" $prev "* ]]; then return; fi',
++    '  if (( ! noflags )) && [[ "$prev" == -*=* ]]; then return; fi',
++    '  if [[ "$cur" == -* ]] && (( ! noflags )); then',
 +    "    local -a flags",
 +    "    flags=(${=_p2p_flags[$key]:-} ${=_p2p_value_flags[$key]:-} ${=_p2p_optional_flags[$key]:-})",
 +    '    (( ${#flags} > 0 )) && compadd -- "${flags[@]}"',
@@ -1249,10 +1684,11 @@ index 0000000..8c53c4f
 +    "# this call the first TAB only defines _p2p and completes nothing. When",
 +    "# the script is sourced directly (source <(p2p completion zsh)) there is",
 +    "# no completion context, so the call is skipped instead of erroring on",
-+    "# compadd/_describe.",
-+    '(( ${+words} && ${+CURRENT} )) && _p2p "$@"',
++    "# compadd/_describe. The if form keeps the script's exit status 0 when",
++    "# sourced directly (a && chain would exit 1 on the skipped call).",
++    'if (( ${+words} && ${+CURRENT} )); then _p2p "$@"; fi',
 +    "# Register the completion when sourced directly after compinit ran.",
-+    '(( $+functions[compdef] )) && compdef _p2p p2p',
++    'if (( $+functions[compdef] )); then compdef _p2p p2p; fi',
 +  );
 +  return lines.join("\n");
 +}
@@ -1290,9 +1726,13 @@ index 0000000..8c53c4f
 +  // a flag and not a top-level subcommand.
 +  const valueFlags = [...new Set(nodes.flatMap((n) => n.valueFlags.map(([name]) => name)))].sort();
 +  const optionalFlags = [...new Set(nodes.flatMap((n) => n.optionalFlags.map(([name]) => name)))].sort();
++  const shortValueFlags = [...new Set(nodes.flatMap((n) => n.shortValueFlags.map(([name]) => name)))].sort();
++  const shortOptionalFlags = [...new Set(nodes.flatMap((n) => n.shortOptionalFlags.map(([name]) => name)))].sort();
 +  lines.push(
 +    `set -g _p2p_value_flags_all ${valueFlags.join(" ")}`,
 +    `set -g _p2p_optional_flags_all ${optionalFlags.join(" ")}`,
++    `set -g _p2p_short_value_flags_all ${shortValueFlags.join(" ")}`,
++    `set -g _p2p_short_optional_flags_all ${shortOptionalFlags.join(" ")}`,
 +    `set -g _p2p_top_subs ${topSubs.join(" ")}`,
 +    "function __p2p_first_is",
 +    "  # True when the first subcommand word on the line is $argv[1]. Flags and",
@@ -1305,7 +1745,7 @@ index 0000000..8c53c4f
 +    "  while test $i -le (count $tokens)",
 +    "    set -l t $tokens[$i]",
 +    "    if string match -q -- '-*' $t",
-+    "      if contains -- $t $_p2p_value_flags_all",
++    "      if contains -- $t $_p2p_value_flags_all; or contains -- $t $_p2p_short_value_flags_all",
 +    "        # A required value flag eats the next plain word.",
 +    "        set -l nxt $tokens[(math $i + 1)]",
 +    "        if test -n \"$nxt\"; and not string match -q -- '-*' $nxt",
@@ -1313,7 +1753,7 @@ index 0000000..8c53c4f
 +    "        else",
 +    "          set i (math $i + 1)",
 +    "        end",
-+    "      else if contains -- $t $_p2p_optional_flags_all",
++    "      else if contains -- $t $_p2p_optional_flags_all; or contains -- $t $_p2p_short_optional_flags_all",
 +    "        # An optional value may be omitted: skip the next word only when",
 +    "        # it is a plain word, not a flag and not a top-level subcommand.",
 +    "        set -l nxt $tokens[(math $i + 1)]",
@@ -1350,6 +1790,16 @@ index 0000000..8c53c4f
 +    for (const [name, desc] of n.optionalFlags) {
 +      // No -r: the value is optional, so fish must not require one.
 +      lines.push(`complete -c p2p -n ${fishSq(flagCond)} -l ${name.slice(2)} -d ${fishSq(desc)}`);
++    }
++    // Short flags use -s, not -l: `-l y` would mean a long flag named "y".
++    for (const [name, desc] of n.shortFlags) {
++      lines.push(`complete -c p2p -n ${fishSq(flagCond)} -s ${name.slice(1)} -d ${fishSq(desc)}`);
++    }
++    for (const [name, desc] of n.shortValueFlags) {
++      lines.push(`complete -c p2p -n ${fishSq(flagCond)} -s ${name.slice(1)} -r -d ${fishSq(desc)}`);
++    }
++    for (const [name, desc] of n.shortOptionalFlags) {
++      lines.push(`complete -c p2p -n ${fishSq(flagCond)} -s ${name.slice(1)} -d ${fishSq(desc)}`);
 +    }
 +    if (n.values.length > 0) {
 +      lines.push(`complete -c p2p -n ${fishSq(`${fishCondition(n.path, subs, topSubs)}; and not __fish_seen_subcommand_from ${n.values.join(" ")}`)} -a ${fishSq(n.values.join(" "))}`);
